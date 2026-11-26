@@ -27,7 +27,7 @@ struct ChatPane: View {
     @State private var echoes: [(text: String, sent: Date)] = [] // sent, not yet in the transcript (≤30s: a prompt answer never lands)
     @State private var finding = false
     @State private var expanded: Set<String> = [] // opened tool runs (first call's id) and single calls
-    @State private var prompt: ScreenPrompt? // a numbered menu on the tab's screen (permission prompt)
+    @State private var prompt: ScreenPrompt? // a menu on the tab's screen (permission prompt, folder trust)
     @State private var askStep: [String: Int] = [:]              // question card → question now up in the terminal
     @State private var askPicked: [String: [Int: Set<Int>]] = [:] // question card → question → options clicked here
     @State private var query = ""
@@ -262,7 +262,7 @@ struct ChatPane: View {
         .overlay(Rectangle().stroke(live ? ansi(3) : Color.primary.opacity(0.15), lineWidth: 1))
     }
 
-    /// A permission prompt (or any numbered menu) read off the screen; a digit answers it.
+    /// A permission prompt (or any menu) read off the screen, answered with `KnifeTermView.pick`.
     private func promptCard(_ p: ScreenPrompt) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let t = p.title { Text(t).font(mono(10)).foregroundStyle(ansi(3)) }
@@ -272,7 +272,7 @@ struct ChatPane: View {
             }
             ForEach(p.options.indices, id: \.self) { i in
                 Button {
-                    send(["\(i + 1)"])
+                    tab.view.pick(i + 1, of: p)
                     prompt = nil // answered; the next screen read confirms
                 } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -301,13 +301,7 @@ struct ChatPane: View {
         askPicked[m.id] = picked
     }
 
-    /// Keys to the tab ~150 ms apart, like the `key` socket command — menus need the gap.
-    private func send(_ seqs: [String]) {
-        let view = tab.view
-        for (i, s) in seqs.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(i)) { view.send(txt: s) }
-        }
-    }
+    private func send(_ seqs: [String]) { tab.view.press(seqs) }
 
     // ─── Tool calls fold away: a run of them is one dim line until clicked ───
 

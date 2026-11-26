@@ -332,6 +332,18 @@ final class KnifeTermView: LocalProcessTerminalView {
         super.send(source: source, data: data)
     }
 
+    /// Keys one at a time, 150 ms apart — a menu reads a burst as one unknown key.
+    func press(_ seqs: [String]) {
+        for (i, s) in seqs.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(i)) { [weak self] in self?.send(txt: s) }
+        }
+    }
+
+    /// Answer the menu on screen with its option `n` (1-based). A guest tab sends the digit and
+    /// the Mac running the session presses the keys (SyncPublisher.consumePage): keys sent from
+    /// here would not arrive a gap apart.
+    func pick(_ n: Int, of p: ScreenPrompt) { press(remoteSend == nil ? p.keys(picking: n) : ["\(n)"]) }
+
     /// Type a line the way a person does, then Enter. Claude Code reads a fast burst of input as a
     /// paste — it tags it <pasted_content> for the model ("may not be the user's own words") and takes
     /// a CR inside it as a newline — so text goes out in 256-character writes 15 ms apart, newlines

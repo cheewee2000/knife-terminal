@@ -65,4 +65,35 @@ final class ScreenPromptTests: XCTestCase {
         """
         XCTAssertNil(ScreenPrompt.parse(screen))
     }
+
+    /// Claude Code 2.1.332's folder-trust check: no numbers, the arrow starts on "No".
+    func testUnnumberedMenu() {
+        let screen = """
+          1. a numbered line further up the screen is not this menu's
+        okrawl@Okras-Mac-mini Crowsflight-iOS % claude
+
+        ────────────────────────────────────────────────────────────
+         Accessing workspace:
+
+         /Users/okrawl/.knife/projects/Crowsflight-iOS
+
+         Quick safety check: Is this a project you created or one you trust?
+
+         Security guide
+
+         ❯ No, exit
+           Yes, I trust this folder
+
+         Enter to confirm · Esc to cancel
+        """
+        let p = ScreenPrompt.parse(screen)
+        XCTAssertEqual(p?.options, ["No, exit", "Yes, I trust this folder"])
+        XCTAssertEqual(p?.title, "Accessing workspace:")
+        XCTAssertEqual(p?.keys(picking: 2), ["\u{1b}[B", "\r"])
+        XCTAssertEqual(p?.keys(picking: 1), ["\r"])
+        // a numbered menu still takes its digit
+        XCTAssertEqual(ScreenPrompt.parse("Proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel")?.keys(picking: 2), ["2"])
+        // the ordinary input box is not a menu
+        XCTAssertNil(ScreenPrompt.parse("────────────\n❯ fix the bug\n────────────\n  Enter to confirm · Esc to cancel"))
+    }
 }

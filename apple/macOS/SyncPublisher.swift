@@ -249,7 +249,13 @@ final class SyncPublisher {
                 }
                 continue
             }
-            if text.count > 1 && text.hasSuffix("\r") || text == "\r" && tab.view.typing {
+            // a menu with no numbers (ScreenPrompt.cursor): the pick arrives as a digit — from a card,
+            // or typed and sent from a phone build that draws no card for it — and arrows + Enter make it
+            let digit = text.hasSuffix("\r") ? String(text.dropLast()) : text
+            if digit.count == 1, let n = Int(digit), let p = ScreenPrompt.parse(tab.view.plainScreen()),
+               p.cursor != nil, p.options.indices.contains(n - 1) {
+                tab.view.pick(n, of: p)
+            } else if text.count > 1 && text.hasSuffix("\r") || text == "\r" && tab.view.typing {
                 let line = String(text.dropLast())
                 if line.wholeMatch(of: #/\/(model|effort) \S+/#) != nil { tab.agentCommand(line) } // the phone's model · effort menu
                 else { tab.view.typeLine(line) }   // composer text: typed, not pasted

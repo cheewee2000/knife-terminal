@@ -425,8 +425,7 @@ final class AppModel: ObservableObject {
                 else { return "error: unknown key \(k)" }
             }
             tab.working = false; tab.attention = false; tab.limited = false; tabStateChanged(tab)
-            let view = tab.view
-            for (i, seq) in seqs.enumerated() { DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(i)) { view.send(txt: seq) } }
+            tab.view.press(seqs)
             return "ok"
         case "read": return tab.view.plainScreen()
         case "links": return tab.view.linkSummary()

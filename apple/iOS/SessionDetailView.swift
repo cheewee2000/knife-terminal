@@ -219,8 +219,9 @@ struct SessionDetailView: View {
         }
     }
 
-    /// A numbered menu on the mirrored screen — a permission prompt, or a question's picker —
-    /// answered from chat: a digit picks (Claude Code 2.1.278).
+    /// A menu on the mirrored screen — a permission prompt, a question's picker, the folder-trust
+    /// check — answered from chat: a digit picks (Claude Code 2.1.278); where the menu has no
+    /// numbers the Mac running the session turns the digit into arrows + Enter.
     private func screenPrompt(_ tab: MirroredTab) -> ScreenPrompt? {
         guard let screen = StyledScreen.decode(tab.styled) else { return nil }
         return ScreenPrompt.parse(screen.lines.map { $0.map(\.t).joined() }.joined(separator: "\n"))
