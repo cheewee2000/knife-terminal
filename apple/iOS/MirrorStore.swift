@@ -8,6 +8,7 @@ final class MirrorStore: ObservableObject {
     static let shared = MirrorStore()
 
     @Published var tabs: [MirroredTab] = []
+    @Published var openRequest: String?   // a tapped push: the tab record to show
     @Published var projectLists: [String: [ProjectRef]] = [:]   // one manifest slice per Mac
     var projects: [ProjectRef] { ProjectRef.merge(Array(projectLists.values)) }
     @Published var pendingJob = false
@@ -174,7 +175,10 @@ final class MirrorStore: ObservableObject {
         for t in delta.tabs { byId[t.id] = t }
         for name in delta.deletedTabRecordNames { byId.removeValue(forKey: name) }
         for owner in delta.endedShares { byId = byId.filter { $0.value.share?.owner != owner } }
-        tabs = byId.values.sorted { ($0.share != nil ? 1 : 0, $0.order) < ($1.share != nil ? 1 : 0, $1.order) }
+        // dragged into place on this phone first (moveTabs); the rest — new tabs — after, in the Mac's order
+        let rank = Dictionary(uniqueKeysWithValues: (UserDefaults.standard.stringArray(forKey: Self.orderKey) ?? []).enumerated().map { ($1, $0) })
+        func key(_ t: MirroredTab) -> (Int, Int, Int) { (rank[t.id] ?? Int.max, t.share != nil ? 1 : 0, t.order) }
+        tabs = byId.values.sorted { key($0) < key($1) }
         if delta.full { projectLists = [:] }
         for (name, refs) in delta.projects { projectLists[name] = refs }
         for name in delta.deletedProjectRecordNames { projectLists.removeValue(forKey: name) }
@@ -229,6 +233,16 @@ final class MirrorStore: ObservableObject {
 
     /// Ask the Mac to close a tab. Removed locally right away; the Mac deleting
     /// the Tab record makes it stick (or the next refresh brings it back if not).
+    private static let orderKey = "knife.tabOrder"
+
+    /// The session list, dragged: the order is this phone's own. Tabs come from several Macs,
+    /// each numbering its own, so no Mac could hold an order that mixes them.
+    func moveTabs(from: IndexSet, to: Int) {
+        tabs.move(fromOffsets: from, toOffset: to)
+        UserDefaults.standard.set(tabs.map(\.id), forKey: Self.orderKey)
+        saveCache()
+    }
+
     func closeTab(_ tab: MirroredTab) {
         tabs.removeAll { $0.id == tab.id }
         UserDefaults.standard.removeObject(forKey: "draft." + tab.id) // its unsent text goes with it

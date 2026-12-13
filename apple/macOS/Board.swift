@@ -1,0 +1,279 @@
+import SwiftUI
+import KnifeKit
+
+// ─── Board: tasks per project, what is waiting on you, what is running ───
+// to do · working · needs you · done. A task belongs to a project and is done by that project's
+// agent session: typed into the one already open, or into a new Claude tab when there is none.
+// Every other session is a card too while it works or has a menu up, so each decision anywhere
+// is on the board. A turn that ends is done; only a question or permission prompt needs you.
+
+@MainActor
+final class Board: ObservableObject {
+    static let shared = Board()
+    @Published private(set) var tasks: [BoardTask] = []
+    private var taskTurn = Set<Int>()   // tabs whose last finished turn was a task: its card is the done one
+    private let url = URL(fileURLWithPath: Manifest.dir + "/board.json")
+
+    private init() {
+        tasks = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode([BoardTask].self, from: $0) } ?? []
+        // quitting ended every turn that was running: what was started or waiting is to do again
+        for i in tasks.indices where tasks[i].state == .started || tasks[i].state == .queued { tasks[i].state = .todo }
+    }
+
+    private func save() {
+        let done = tasks.filter { $0.state == .done }
+        if done.count > 50 { let old = Set(done.dropLast(50).map(\.id)); tasks.removeAll { old.contains($0.id) } }
+        try? FileManager.default.createDirectory(atPath: Manifest.dir, withIntermediateDirectories: true)
+        try? JSONEncoder().encode(tasks).write(to: url, options: .atomic)
+    }
+
+    func add(_ text: String, project: String, start: Bool) {
+        var t = BoardTask(text: text, project: project)
+        if start { t.state = .queued }
+        tasks.append(t)
+        save(); pump()
+    }
+
+    func remove(_ id: String) { tasks.removeAll { $0.id == id }; save() }
+    func clearDone() { tasks.removeAll { $0.state == .done }; save() }
+
+    /// A card's button, or the card dropped on a column: back to to-do, start (`queued`), or done.
+    func move(_ id: String, to state: BoardTask.State) {
+        guard let i = tasks.firstIndex(where: { $0.id == id }), tasks[i].state != state,
+              !(state == .queued && tasks[i].state == .started) else { return }
+        tasks[i].state = state
+        tasks[i].doneAt = state == .done ? Date() : nil
+        if state != .done { tasks[i].result = nil }
+        save(); pump()
+    }
+
+    /// The open agent session a project's tasks go to: a tab of this Mac in that folder with an agent in front.
+    func session(for path: String) -> TabModel? {
+        AppModel.shared.windows.flatMap(\.tabs).first {
+            $0.opts.guest == nil && !$0.agents.isEmpty && !$0.atPrompt && ($0.opts.cwd == path || $0.currentCwd == path)
+        }
+    }
+
+    /// Start what is queued (see `next()`): typed into the project's session once it is free,
+    /// or handed to a new Claude tab as its first prompt.
+    private func pump() {
+        var started = false
+        for t in tasks.next() {
+            if let tab = session(for: t.project) {
+                // ponytail: `working` drops when you type into a tab mid-turn; a task sent then is queued by
+                // Claude and the earlier turn's Stop marks it done. Tie tasks to UserPromptSubmit if that bites.
+                guard !tab.working, ScreenPrompt.parse(tab.view.plainScreen()) == nil else { continue } // busy: the next look tries again
+                tab.view.typeLine(t.text)
+            } else {
+                Projects.touch(t.project)
+                let first = t.text.hasPrefix("-") ? " " + t.text : t.text // a leading dash would read as an option
+                (AppModel.shared.frontWindow() ?? AppModel.shared.newWindow(withTab: false))
+                    .addTab(TabOptions(cwd: t.project, cmd: "claude " + shellQuote(first),
+                                       title: (t.project as NSString).lastPathComponent, restoreCmd: "claude -c"), activateIt: false)
+            }
+            if let i = tasks.firstIndex(where: { $0.id == t.id }) { tasks[i].state = .started; started = true }
+        }
+        if started { save() }
+    }
+
+    /// A turn ended in `tab` (AppModel, at Stop): the tasks started in it are done, and the next queued one goes in.
+    func turnEnded(_ tab: TabModel) {
+        var any = false
+        for p in Set(tasks.filter { $0.state == .started }.map(\.project)) where session(for: p) === tab {
+            if tasks.finish(project: p, result: AppModel.gist(tab.lastReply)) { any = true }
+        }
+        if any { taskTurn.insert(tab.id); save() } else { taskTurn.remove(tab.id) }
+        pump()
+    }
+
+    // ─── What the board shows ───
+
+    struct Card: Identifiable {
+        let id: String
+        var task: BoardTask?
+        var tab: TabModel?
+        var prompt: ScreenPrompt?   // the menu up in its session: the decision
+    }
+    struct Columns { var todo: [Card] = [], working: [Card] = [], needs: [Card] = [], done: [Card] = [] }
+
+    /// One look at every task and session, starting whatever was waiting on a busy session.
+    // ponytail: reads each session's screen on every look (1 s while the board is up); cache per tab if it shows in a profile.
+    func look() -> Columns {
+        pump()
+        var c = Columns(), shown = Set<Int>()
+        for t in tasks {
+            switch t.state {
+            case .todo, .queued: c.todo.append(Card(id: t.id, task: t))
+            case .done: c.done.insert(Card(id: t.id, task: t), at: 0) // newest first
+            case .started:
+                let tab = session(for: t.project)
+                if let tab { shown.insert(tab.id) }
+                let p = tab.flatMap { ScreenPrompt.parse($0.view.plainScreen()) }
+                if p != nil { c.needs.append(Card(id: t.id, task: t, tab: tab, prompt: p)) }
+                else { c.working.append(Card(id: t.id, task: t, tab: tab)) }
+            }
+        }
+        for tab in AppModel.shared.windows.flatMap(\.tabs) where !shown.contains(tab.id) {
+            if let p = ScreenPrompt.parse(tab.view.plainScreen()) { c.needs.append(Card(id: "tab-\(tab.id)", tab: tab, prompt: p)) }
+            else if tab.working { c.working.append(Card(id: "tab-\(tab.id)", tab: tab)) }
+            else if tab.attention, !taskTurn.contains(tab.id) { c.done.insert(Card(id: "tab-\(tab.id)", tab: tab), at: 0) }
+        }
+        return c
+    }
+}
+
+struct BoardPane: View {
+    @ObservedObject var controller: KnifeWindowController
+    @ObservedObject var board = Board.shared
+    @ObservedObject var theme = AppModel.shared.theme
+    @AppStorage("boardView") private var boardView = false
+    @AppStorage("sidebarCollapsed") private var sidebarCollapsed = false
+    @State private var columns = Board.Columns()
+    @State private var draft = ""
+    @State private var project = ""   // the folder the next task goes to
+    @State private var projects: [Project] = []
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                TextField("new task — Enter adds it to to do", text: $draft)
+                    .textFieldStyle(.plain).font(mono(12))
+                    .onSubmit { add(start: false) }
+                Menu {
+                    ForEach(projects) { p in Button(p.name) { project = p.path } }
+                } label: {
+                    Text((project.isEmpty ? "project" : (project as NSString).lastPathComponent) + " ▾")
+                }
+                .menuStyle(.button).menuIndicator(.hidden).fixedSize()
+                .buttonStyle(FootButtonStyle(paper: paper))
+                .help("the project this task is for")
+                Button("add") { add(start: false) }.buttonStyle(FootButtonStyle(paper: paper))
+                Button("add + start") { add(start: true) }.buttonStyle(FootButtonStyle(paper: paper))
+                    .help("goes to the project's open session, or a new Claude tab")
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .padding(.leading, sidebarCollapsed ? 70 : 0) // clear of the traffic lights
+            line.frame(height: 1)
+            HStack(alignment: .top, spacing: 0) {
+                column("to do", columns.todo, drop: .todo)
+                line.frame(width: 1)
+                column("working", columns.working, drop: .queued)
+                line.frame(width: 1)
+                column("needs you", columns.needs, drop: nil)
+                line.frame(width: 1)
+                column("done", columns.done, drop: .done)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            projects = Projects.list()
+            let here = controller.activeTab.flatMap { $0.opts.cwd ?? $0.currentCwd }
+            if project.isEmpty { project = projects.first { $0.path == here }?.path ?? projects.first?.path ?? "" }
+            columns = board.look()
+        }
+        .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in columns = board.look() }
+        .onChange(of: board.tasks) { columns = board.look() }
+    }
+
+    private var paper: Color { Color(nsColor: theme.nsColor(theme.current.background)) }
+    private var line: some View { Rectangle().fill(Color.primary.opacity(0.12)) }
+
+    private func add(start: Bool) {
+        let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !project.isEmpty else { return }
+        board.add(t, project: project, start: start)
+        draft = ""
+    }
+
+    private func open(_ tab: TabModel) {
+        AppModel.shared.window(of: tab)?.activate(tab.id)
+        boardView = false
+    }
+
+    private func column(_ title: String, _ cards: [Board.Card], drop: BoardTask.State?) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("\(title) · \(cards.count)").font(mono(10)).foregroundStyle(theme.muted)
+                Spacer(minLength: 0)
+                if drop == .done, cards.contains(where: { $0.task != nil }) {
+                    Button("clear") { board.clearDone() }.buttonStyle(.plain).font(mono(10)).foregroundStyle(theme.muted)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            ScrollView {
+                LazyVStack(spacing: 8) { ForEach(cards) { card($0) } }
+                    .padding(.horizontal, 10).padding(.bottom, 10)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .dropDestination(for: String.self) { ids, _ in
+            guard let drop, let id = ids.first else { return false }
+            board.move(id, to: drop) // a session's card is no task: nothing moves
+            return true
+        }
+    }
+
+    private func card(_ c: Board.Card) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(c.task.map { ($0.project as NSString).lastPathComponent } ?? c.tab?.title ?? "")
+                    .font(mono(9)).foregroundStyle(theme.muted).lineLimit(1)
+                Spacer(minLength: 0)
+                if c.task?.state == .queued { Text("starts when its session is free").font(mono(9)).foregroundStyle(theme.faint) }
+                if let m = c.tab?.opts.machine { Text(m).font(mono(9)).foregroundStyle(theme.faint) }
+            }
+            if let t = c.task { Text(t.text).font(mono(11)).fixedSize(horizontal: false, vertical: true) }
+            if let p = c.prompt, let tab = c.tab {
+                decision(p, tab, c.id)
+            } else if let r = c.task?.result ?? (c.task == nil ? c.tab.map({ AppModel.gist($0.lastReply) }) : nil), !r.isEmpty {
+                Text(r).font(mono(10)).foregroundStyle(theme.muted).lineLimit(4)
+            }
+            HStack(spacing: 6) {
+                if let t = c.task {
+                    if t.state == .todo { Button("start") { board.move(t.id, to: .queued) } }
+                    if t.state == .queued { Button("hold") { board.move(t.id, to: .todo) } }
+                    if t.state == .started { Button("done") { board.move(t.id, to: .done) } }
+                    if t.state == .done { Button("again") { board.move(t.id, to: .todo) } }
+                }
+                if let tab = c.tab ?? c.task.flatMap({ $0.state == .done ? board.session(for: $0.project) : nil }) {
+                    Button("open") { open(tab) }
+                }
+                Spacer(minLength: 0)
+                if let t = c.task { Button("×") { board.remove(t.id) }.help("delete this task") }
+            }
+            .buttonStyle(FootButtonStyle(paper: paper))
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(paper)
+        .overlay(Rectangle().stroke(Color.primary.opacity(c.prompt != nil ? 0.9 : 0.35), lineWidth: 1))
+        .draggable(c.id)
+    }
+
+    /// The menu up in the card's session — a question, a permission prompt — answered from here.
+    @ViewBuilder
+    private func decision(_ p: ScreenPrompt, _ tab: TabModel, _ id: String) -> some View {
+        if let t = p.title { Text(t).font(mono(10)).foregroundStyle(theme.muted) }
+        ForEach(Array(p.body.suffix(4).enumerated()), id: \.offset) { _, s in
+            Text(s).font(mono(10)).lineLimit(3)
+        }
+        ForEach(p.options.indices, id: \.self) { i in
+            Button {
+                tab.view.pick(i + 1, of: p)
+                if !p.multiSelect { columns.needs.removeAll { $0.id == id } } // answered; the next look confirms
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(i + 1)")
+                    Text(p.options[i])
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(FootButtonStyle(paper: paper, wrap: true))
+        }
+        if p.multiSelect {
+            Button("next →") { tab.view.press([ScreenPrompt.multiSelectSubmit]) }
+                .buttonStyle(FootButtonStyle(paper: paper))
+        }
+    }
+}

@@ -353,7 +353,7 @@ final class AppModel: ObservableObject {
             guard let id = parts.first.flatMap({ Int($0) }), parts.count == 2 else { return nil }
             if let tab = tabById[id] { tab.working = false; markAttention(tab, fromBell: false) }
             chime()
-            sync?.publishAlert(tabTitle: tabById[id]?.title ?? "job", message: String(parts[1]))
+            sync?.publishAlert(tabTitle: tabById[id]?.title ?? "job", message: String(parts[1]), tabId: id)
             return nil
         }
         guard let sp = trimmed.firstIndex(where: { $0 == " " || $0 == "\n" }) ?? (Int(trimmed) != nil ? trimmed.endIndex : nil),
@@ -491,6 +491,7 @@ final class AppModel: ObservableObject {
                 tab.working = false
                 self.markAttention(tab, fromBell: false)
                 self.tabStateChanged(tab)
+                Board.shared.turnEnded(tab)
             }
             self.chime()
             self.publishAlert(id: id, type: "Stop", detail: self.tabById[id]?.lastReply)
@@ -502,6 +503,7 @@ final class AppModel: ObservableObject {
     func markAttention(_ tab: TabModel, fromBell: Bool) {
         let wc = owner[tab.id]
         let isVisibleActive = tab.id == wc?.activeId && (wc?.window?.isKeyWindow ?? false) && NSApp.isActive
+            && !UserDefaults.standard.bool(forKey: "boardView") // the board is up instead of the tab
         if fromBell && isVisibleActive { return } // a bell in the tab you're looking at is just a bell
         if !isVisibleActive { tab.attention = true; tabStateChanged(tab) }
     }
@@ -520,11 +522,16 @@ final class AppModel: ObservableObject {
     /// use Bash"), else the last paragraph of claude's reply at Stop, cut to 200 characters.
     private func publishAlert(id: Int, type: String, detail: String? = nil) {
         guard let tab = tabById[id] else { return }
-        let last = detail?.components(separatedBy: "\n\n").last(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-        var gist = (last ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        if gist.count > 200 { gist = String(gist.prefix(199)) + "…" }
+        let gist = Self.gist(detail)
         let msg = gist.isEmpty ? (type == "Stop" ? "ready for input" : "needs attention") : gist
-        sync?.publishAlert(tabTitle: tab.title, message: "\(tab.title) — \(msg)")
+        sync?.publishAlert(tabTitle: tab.title, message: "\(tab.title) — \(msg)", tabId: id)
+    }
+
+    /// What a reply comes down to: its last paragraph on one line, cut to 200 characters.
+    static func gist(_ text: String?) -> String {
+        let last = text?.components(separatedBy: "\n\n").last(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        let g = (last ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return g.count > 200 ? String(g.prefix(199)) + "…" : g
     }
 
     func tabStateChanged(_ tab: TabModel) {

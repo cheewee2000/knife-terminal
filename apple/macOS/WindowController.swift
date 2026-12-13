@@ -13,20 +13,25 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     var activeTab: TabModel? { tabs.first { $0.id == activeId } }
 
     convenience init(bounds: NSRect?) {
-        let rect = bounds ?? NSRect(x: 0, y: 0, width: 1100, height: 700)
+        let minWidth = (NSScreen.main?.visibleFrame.width ?? 800) / 2 // half the screen: a window tiled to one side still fits
+        var rect = bounds ?? NSRect(x: 0, y: 0, width: 1100, height: 700)
+        rect.size.width = max(rect.width, minWidth) // a narrower window saved by an older version
         let win = NSWindow(contentRect: rect,
                            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                            backing: .buffered, defer: false)
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
         win.tabbingMode = .disallowed
-        win.minSize = NSSize(width: 400, height: 240)
+        win.minSize = NSSize(width: minWidth, height: 240)
         win.isReleasedWhenClosed = false
         self.init(window: win)
         win.delegate = self
         win.backgroundColor = AppModel.shared.theme.nsColor(AppModel.shared.theme.current.background)
         win.contentView = NSHostingView(rootView: ContentView(controller: self))
         if bounds != nil { win.setFrame(rect, display: true) } else { win.center() }
+        if let v = win.screen?.visibleFrame, win.frame.maxX > v.maxX { // widened past the edge: slide back in
+            win.setFrameOrigin(NSPoint(x: max(v.minX, v.maxX - win.frame.width), y: win.frame.minY))
+        }
     }
 
     @discardableResult

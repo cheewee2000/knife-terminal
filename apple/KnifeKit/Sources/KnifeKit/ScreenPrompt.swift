@@ -14,6 +14,15 @@ public struct ScreenPrompt: Equatable, Sendable {
     /// ❯ is on, 0-based. Digits do nothing there; `keys` walks the arrow to the pick.
     public var cursor: Int?
 
+    /// The option (1-based) a typed answer means: its number, or the start of exactly one
+    /// option's text ("yes", "y", "no").
+    public func option(for answer: String) -> Int? {
+        let a = answer.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let n = Int(a) { return options.indices.contains(n - 1) ? n : nil }
+        let hits = options.indices.filter { !a.isEmpty && options[$0].lowercased().hasPrefix(a) }
+        return hits.count == 1 ? hits[0] + 1 : nil
+    }
+
     /// What to type to pick option `n` (1-based) — one string per keypress; a menu wants them
     /// ~150 ms apart or it reads the burst as one unknown key.
     public func keys(picking n: Int) -> [String] {

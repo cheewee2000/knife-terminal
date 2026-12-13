@@ -332,11 +332,14 @@ final class KnifeTermView: LocalProcessTerminalView {
         super.send(source: source, data: data)
     }
 
-    /// Keys one at a time, 150 ms apart — a menu reads a burst as one unknown key.
+    /// Keys one at a time, 150 ms apart — a menu reads a burst as one unknown key — and behind
+    /// any typeLine, paste or press still going out, so input keeps the order it was given in.
     func press(_ seqs: [String]) {
+        let start = max(0, typeFreeAt.timeIntervalSinceNow)
         for (i, s) in seqs.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15 * Double(i)) { [weak self] in self?.send(txt: s) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + start + 0.15 * Double(i)) { [weak self] in self?.send(txt: s) }
         }
+        typeFreeAt = Date().addingTimeInterval(start + 0.15 * Double(seqs.count))
     }
 
     /// Answer the menu on screen with its option `n` (1-based). A guest tab sends the digit and
@@ -367,7 +370,7 @@ final class KnifeTermView: LocalProcessTerminalView {
         typeFreeAt = Date().addingTimeInterval(enter + 0.05)
     }
     private var typeFreeAt = Date.distantPast // when the last typeLine's Enter will have gone out
-    var typing: Bool { typeFreeAt > Date() }   // a typeLine/paste is still going out: a bare Enter queues behind it
+    var typing: Bool { typeFreeAt > Date() }   // a typeLine, paste or press is still going out: a bare Enter queues behind it
 
     /// Paste text as one bracketed paste (no Enter), queued behind any typeLine in flight.
     func paste(_ text: String) {

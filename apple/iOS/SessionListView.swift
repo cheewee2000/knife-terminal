@@ -14,6 +14,9 @@ struct SessionListView: View {
     @State private var selected: String?   // the open session; drives the push (stack) or the detail column (split)
     @State private var landscape = false
     @State private var columns = NavigationSplitViewVisibility.all
+    @AppStorage("sidebarShown") private var sidebarShown = true
+    @State private var wideSince = Date.distantFuture
+    private var wide: Bool { hSize == .regular && landscape }
     @Environment(\.horizontalSizeClass) private var hSize
     @State private var request = ""
 
@@ -83,6 +86,7 @@ struct SessionListView: View {
                                 }
                             }
                         }
+                        .onMove(perform: q.isEmpty ? { store.moveTabs(from: $0, to: $1) } : nil) // hold a row, drag it
                     }
                 } header: {
                     Text("sessions").font(mono(10)).foregroundStyle(.secondary)
@@ -135,11 +139,23 @@ struct SessionListView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
-        .environment(\.horizontalSizeClass, hSize == .regular && landscape ? .regular : .compact)
+        .environment(\.horizontalSizeClass, wide ? .regular : .compact)
+        // The split view forgets the sidebar each time it comes back from the single column
+        // (rotate, fold): put it the way it was left. A change in the first second is that reset, not a choice.
+        .onChange(of: wide, initial: true) { _, w in
+            wideSince = w ? Date() : .distantFuture
+            if w { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { columns = sidebarShown ? .all : .detailOnly } }
+        }
+        .onChange(of: columns) { _, c in
+            if Date().timeIntervalSince(wideSince) > 1 { sidebarShown = c != .detailOnly }
+        }
         // the whole window, so the keyboard coming up cannot make an upright screen look sideways
         .background {
             Color.clear.ignoresSafeArea()
                 .onGeometryChange(for: Bool.self) { $0.size.width > $0.size.height } action: { landscape = $0 }
+        }
+        .onChange(of: store.openRequest, initial: true) { _, id in
+            if let id { selected = id; store.openRequest = nil }
         }
         .onAppear {
             if DemoData.enabled, DemoData.openFirstTab, let first = DemoData.tabs.first {

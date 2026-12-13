@@ -407,9 +407,12 @@ public final class CloudSync: @unchecked Sendable {
     /// (the push payload carries the text). Creating it is the event; it is
     /// deleted right away so the zone doesn't fill with thousands of dead
     /// alerts — which made every from-scratch fetch crawl through them all.
-    public func publishAlert(tabTitle: String, message: String) async throws {
+    public func publishAlert(tabTitle: String, message: String, tabId: Int? = nil) async throws {
+        // The tab rides in the record name — the one thing a push always carries, and the Alert type
+        // cannot grow a field without a Production schema deploy. Names stay few: tab ids restart
+        // with each launch (see slot()).
         let r = CKRecord(recordType: "Alert",
-                         recordID: CKRecord.ID(recordName: "alert-\(Int.random(in: 0..<64))", zoneID: zoneID)) // see slot()
+                         recordID: CKRecord.ID(recordName: "alert-\(tabId ?? Int.random(in: 0..<64))", zoneID: zoneID))
         r["tabTitle"] = tabTitle as CKRecordValue
         r["message"] = message as CKRecordValue
         r["ts"] = Date() as CKRecordValue
@@ -577,6 +580,9 @@ public final class CloudSync: @unchecked Sendable {
     public static let jobPrefix = "job:"
     /// An Input whose data is this + base64 JPEG is a photo from the phone: the Mac saves it and
     /// pastes the path. Rides in Input.data (records cap at 1 MB) — no Production schema deploy.
+    /// Between the keystrokes of one Input record from a guest Mac (Collab.send): the host presses
+    /// them one at a time. Esc then "n" is two keys; run together they would read as Alt-n.
+    public static let keySeparator: Character = "\u{1e}"
     public static let imagePrefix = "\u{1}knife-image:"
     public func sendJob(_ text: String) async throws {
         try await sendOpen(path: Self.jobPrefix + text)

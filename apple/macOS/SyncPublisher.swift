@@ -40,7 +40,7 @@ final class SyncPublisher {
             SecTaskCopyValueForEntitlement($0, "com.apple.developer.icloud-container-environment" as CFString, nil) } as? String
         CloudSync.log("launch: CloudKit environment \(env ?? "default")")
         Task { await setup() }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { _ in
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in // the wait when a silent push is held back
             Task { @MainActor in
                 guard let sync = AppModel.shared.sync else { return }
                 if sync.enabled {
@@ -126,9 +126,9 @@ final class SyncPublisher {
         Task { try? await cloud.sendOpen(path: "@\(machine):" + path) }
     }
 
-    func publishAlert(tabTitle: String, message: String) {
+    func publishAlert(tabTitle: String, message: String, tabId: Int? = nil) {
         guard enabled else { return }
-        Task { try? await cloud.publishAlert(tabTitle: tabTitle, message: message) }
+        Task { try? await cloud.publishAlert(tabTitle: tabTitle, message: message, tabId: tabId) }
     }
 
     /// Publish one tab right now (its record must exist before it can be shared). False when iCloud isn't up.
@@ -236,31 +236,39 @@ final class SyncPublisher {
             consumed.append(id)
             return ts < Self.launched ? nil : AppModel.shared.tab(tabId)
         }
+        // Taps and keys that queued up while this Mac was not looking arrive together. A menu
+        // takes one answer (`answered`), and keys go out a gap apart, in the order they were typed
+        // (`press` and `typeLine` share one queue): Claude Code reads a burst as pasted text —
+        // seven taps on option 3 became the typed answer "3333333".
+        var answered = Set<Int>()
         for input in delta.inputs {
             guard let tab = target(input.tabId, input.ts, input.recordID) else { continue }
-            let text = input.data
-            if text.hasPrefix(CloudSync.imagePrefix) { // phone photo → temp file, path pasted (Claude attaches it)
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent("knife-photos")
-                let url = dir.appendingPathComponent("\(UUID().uuidString.prefix(8)).jpg")
-                if let data = Data(base64Encoded: String(text.dropFirst(CloudSync.imagePrefix.count))),
-                   (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
-                   (try? data.write(to: url)) != nil {
-                    tab.view.paste(url.path + " ")
+            // a guest Mac sends several keystrokes in a record (Collab.send); the phone, one
+            for text in input.data.split(separator: CloudSync.keySeparator).map(String.init) {
+                let menu = text.count <= 12 ? ScreenPrompt.parse(tab.view.plainScreen()) : nil
+                if let menu, !menu.multiSelect, menu.option(for: text) != nil, menu.cursor != nil || text.count == 1,
+                   !answered.insert(tab.id).inserted { continue }
+                if text.hasPrefix(CloudSync.imagePrefix) { // phone photo → temp file, path pasted (Claude attaches it)
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("knife-photos")
+                    let url = dir.appendingPathComponent("\(UUID().uuidString.prefix(8)).jpg")
+                    if let data = Data(base64Encoded: String(text.dropFirst(CloudSync.imagePrefix.count))),
+                       (try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
+                       (try? data.write(to: url)) != nil {
+                        tab.view.paste(url.path + " ")
+                    }
+                    continue
                 }
-                continue
-            }
-            // a menu with no numbers (ScreenPrompt.cursor): the pick arrives as a digit — from a card,
-            // or typed and sent from a phone build that draws no card for it — and arrows + Enter make it
-            let digit = text.hasSuffix("\r") ? String(text.dropLast()) : text
-            if digit.count == 1, let n = Int(digit), let p = ScreenPrompt.parse(tab.view.plainScreen()),
-               p.cursor != nil, p.options.indices.contains(n - 1) {
-                tab.view.pick(n, of: p)
-            } else if text.count > 1 && text.hasSuffix("\r") || text == "\r" && tab.view.typing {
-                let line = String(text.dropLast())
-                if line.wholeMatch(of: #/\/(model|effort) \S+/#) != nil { tab.agentCommand(line) } // the phone's model · effort menu
-                else { tab.view.typeLine(line) }   // composer text: typed, not pasted
-            } else {
-                tab.view.send(txt: text)
+                // a menu with no numbers (ScreenPrompt.cursor): the pick arrives as a digit from a card, or
+                // typed and sent ("2", "yes") from a phone build that draws no card — arrows + Enter make it
+                if let p = menu, p.cursor != nil, let n = p.option(for: text) {
+                    tab.view.pick(n, of: p)
+                } else if text.count > 1 && text.hasSuffix("\r") || text == "\r" && tab.view.typing {
+                    let line = String(text.dropLast())
+                    if line.wholeMatch(of: #/\/(model|effort) \S+/#) != nil { tab.agentCommand(line) } // the phone's model · effort menu
+                    else { tab.view.typeLine(line) }   // composer text: typed, not pasted
+                } else {
+                    tab.view.press([text])
+                }
             }
         }
         // phone asked to open a project → new tab running claude, mirrored back

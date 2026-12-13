@@ -46,6 +46,16 @@ final class PushDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCen
         }
     }
 
+    // tapping a push opens its session
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+                                withCompletionHandler completionHandler: @escaping () -> Void) {
+        let n = CKNotification(fromRemoteNotificationDictionary: response.notification.request.content.userInfo) as? CKQueryNotification
+        if let id = (n?.recordID?.recordName.split(separator: "-").last).flatMap({ Int($0) }), id > 63 { // "alert-<tab id>"; 0…63 has no tab
+            Task { @MainActor in MirrorStore.shared.openRequest = "tab-\(id)" }
+        }
+        completionHandler()
+    }
+
     // show pushes while the app is foregrounded too
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 willPresent notification: UNNotification,

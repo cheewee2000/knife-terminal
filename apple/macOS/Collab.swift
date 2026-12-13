@@ -176,13 +176,20 @@ final class Collab: NSObject, NSCloudSharingServiceDelegate {
     /// The host's transcript tail, for the chat view of a guest tab.
     func chat(_ id: String) -> [ChatMessage] { mirrored[id].flatMap { ChatTranscript.decode($0.chat) } ?? [] }
 
-    // ─── Guest typing → host, coalesced so a burst of keys is one record ───
+    // ─── Guest typing → host ───
+    // One record on its way at a time, and what is typed meanwhile goes in the next: saves sent
+    // side by side landed in any order, and the host typed them as they landed ("f jumps … ox").
+    // Inside a record the keystrokes stay apart (CloudSync.keySeparator); only plain text runs together.
 
-    private var outbox: [String: String] = [:]
+    private var outbox: [String: [String]] = [:]   // mirrored tab id → keystrokes not yet sent
     private var outboxTimer: Timer?
+    private var sending = false
 
     private func send(_ data: ArraySlice<UInt8>, to id: String) {
-        outbox[id, default: ""] += String(decoding: data, as: UTF8.self)
+        let key = String(decoding: data, as: UTF8.self)
+        func plain(_ s: String) -> Bool { !s.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7f } }
+        if let last = outbox[id]?.last, plain(last), plain(key) { outbox[id]![outbox[id]!.count - 1] = last + key }
+        else { outbox[id, default: []].append(key) }
         guard outboxTimer?.isValid != true else { return }
         outboxTimer = Timer.scheduledTimer(withTimeInterval: 0.15, repeats: false) { _ in
             Task { @MainActor in Collab.shared.flushOutbox() }
@@ -190,11 +197,16 @@ final class Collab: NSObject, NSCloudSharingServiceDelegate {
     }
 
     private func flushOutbox() {
+        guard !sending, !outbox.isEmpty, let cloud else { return }
         let pending = outbox; outbox = [:]
-        guard let cloud else { return }
-        for (id, text) in pending {
-            guard let m = mirrored[id] else { continue }
-            Task { try? await cloud.sendInput(to: m, text: text) }
+        sending = true
+        Task {
+            for (id, keys) in pending {
+                guard let m = mirrored[id] else { continue }
+                try? await cloud.sendInput(to: m, text: keys.joined(separator: String(CloudSync.keySeparator)))
+            }
+            sending = false
+            flushOutbox()
         }
     }
 }

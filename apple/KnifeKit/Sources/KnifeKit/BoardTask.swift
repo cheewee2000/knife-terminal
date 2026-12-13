@@ -1,0 +1,44 @@
+import Foundation
+
+// ─── The kanban board's tasks ───
+
+/// A line of work assigned to one project; its agent session does it.
+public struct BoardTask: Codable, Identifiable, Equatable, Sendable {
+    /// to-do → queued (asked to start; waits while its session is busy) → started → done
+    public enum State: String, Codable, Sendable { case todo, queued, started, done }
+
+    public var id: String
+    public var text: String
+    public var project: String   // the folder it runs in
+    public var state: State
+    public var result: String?   // the agent's last words when its turn ended
+    public var doneAt: Date?
+
+    public init(text: String, project: String) {
+        id = UUID().uuidString
+        self.text = text
+        self.project = project
+        state = .todo
+    }
+}
+
+public extension Array where Element == BoardTask {
+    /// What may start now: the first queued task of each project with none running. A session
+    /// takes one task at a time — the end of its turn is how a task is known to be done.
+    func next() -> [BoardTask] {
+        var taken = Set(filter { $0.state == .started }.map(\.project))
+        return filter { $0.state == .queued && taken.insert($0.project).inserted }
+    }
+
+    /// The turn in `project`'s session ended: what was started there is done. False when nothing was.
+    mutating func finish(project: String, result: String?, at date: Date = Date()) -> Bool {
+        var any = false
+        for i in indices where self[i].project == project && self[i].state == .started {
+            self[i].state = .done
+            self[i].result = result
+            self[i].doneAt = date
+            any = true
+        }
+        return any
+    }
+}

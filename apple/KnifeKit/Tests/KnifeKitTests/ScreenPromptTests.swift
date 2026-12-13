@@ -91,6 +91,9 @@ final class ScreenPromptTests: XCTestCase {
         XCTAssertEqual(p?.title, "Accessing workspace:")
         XCTAssertEqual(p?.keys(picking: 2), ["\u{1b}[B", "\r"])
         XCTAssertEqual(p?.keys(picking: 1), ["\r"])
+        XCTAssertEqual(["2\r", "yes\r", "Y", "no"].map { p?.option(for: $0) }, [2, 2, 2, 1])
+        XCTAssertNil(p?.option(for: "\r"))
+        XCTAssertNil(p?.option(for: "3"))
         // a numbered menu still takes its digit
         XCTAssertEqual(ScreenPrompt.parse("Proceed?\n❯ 1. Yes\n  2. No\nEsc to cancel")?.keys(picking: 2), ["2"])
         // the ordinary input box is not a menu

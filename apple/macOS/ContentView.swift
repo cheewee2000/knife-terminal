@@ -57,6 +57,7 @@ struct ContentView: View {
     @AppStorage("sideWidth") private var sideWidth: Double = 220
     @AppStorage("gitPanel") private var gitPanel = false
     @AppStorage("chatView") private var chatView = false
+    @AppStorage("boardView") private var boardView = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -76,7 +77,9 @@ struct ContentView: View {
                         )
                 }
                 Group {
-                    if chatView, let tab = controller.activeTab {
+                    if boardView {
+                        BoardPane(controller: controller)
+                    } else if chatView, let tab = controller.activeTab {
                         ChatPane(controller: controller, tab: tab)
                             .id(tab.id) // fresh state per tab: echoes, opened runs, find never carry over
                     } else {
@@ -140,6 +143,7 @@ struct SidebarView: View {
     @State private var query = ""
     @State private var draggingTabId: Int?
     @FocusState private var searchFocused: Bool
+    @AppStorage("boardView") private var boardView = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -147,9 +151,9 @@ struct SidebarView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(controller.tabs) { tab in
+                    ForEach(shownTabs) { tab in
                         TabRow(tab: tab, active: tab.id == controller.activeId,
-                               activate: { controller.activate(tab.id) },
+                               activate: { controller.activate(tab.id); boardView = false }, // picking a session leaves the board
                                close: { controller.closeTab(tab.id) })
                             .opacity(draggingTabId == tab.id ? 0.4 : 1.0)
                             .onDrag {
@@ -193,13 +197,16 @@ struct SidebarView: View {
                     Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
                         .padding(.vertical, 6)
 
-                    TextField("⌘K search projects", text: $query)
+                    TextField("⌘K search sessions, projects", text: $query)
                         .textFieldStyle(.plain)
                         .font(mono(11))
                         .focused($searchFocused)
                         .padding(.horizontal, 10).padding(.bottom, 4)
-                        .onSubmit {
-                            if let first = filtered.first { open(project: first) }
+                        .onSubmit { // an open session that matches wins over opening the project again
+                            if !query.trimmingCharacters(in: .whitespaces).isEmpty, let tab = shownTabs.first {
+                                controller.activate(tab.id); boardView = false
+                                query = ""; searchFocused = false
+                            } else if let first = filtered.first { open(project: first) }
                         }
                         .onExitCommand { query = ""; searchFocused = false }
 
@@ -309,6 +316,15 @@ struct SidebarView: View {
         projects = local; elsewhere = remote
     }
 
+    /// The search box narrows the open sessions too: by title or folder name.
+    private var shownTabs: [TabModel] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return controller.tabs }
+        return controller.tabs.filter {
+            $0.title.lowercased().contains(q) || (($0.opts.cwd ?? "") as NSString).lastPathComponent.lowercased().contains(q)
+        }
+    }
+
     private var filtered: [Project] { filter(projects) }
     private var filteredElsewhere: [Project] { filter(elsewhere) }
 
@@ -374,6 +390,7 @@ struct FooterBar: View {
     @AppStorage("sidebarCollapsed") private var sidebarCollapsed = false
     @AppStorage("gitPanel") private var gitPanel = false
     @AppStorage("chatView") private var chatView = false
+    @AppStorage("boardView") private var boardView = false
     @State private var hooksOn = HooksInstaller.installed()
     @State private var executor = AppModel.shared.executor
     @State private var ctxScope: String? = nil
@@ -384,45 +401,52 @@ struct FooterBar: View {
         VStack(spacing: 0) {
             Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1)
             HStack(spacing: 8) {
-                HStack(spacing: -1) { // segmented: shared borders
-                    btn("terminal", on: !chatView, help: "terminal view  ⌘⌥C") { chatView = false }
-                    btn("chat", on: chatView, help: "chat view  ⌘⌥C") { chatView = true }
+                // The window may be narrower than this row (it can go down to half the screen):
+                // the buttons scroll sideways and the agent, model and version stay put.
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                    HStack(spacing: -1) { // segmented: shared borders
+                        btn("terminal", on: !chatView && !boardView, help: "terminal view  ⌘⌥C") { chatView = false; boardView = false }
+                        btn("chat", on: chatView && !boardView, help: "chat view  ⌘⌥C") { chatView = true; boardView = false }
+                            btn("board", on: boardView, help: "board: tasks per project, decisions waiting on you, progress  ⌘⌥K") { boardView.toggle() }
+                    }
+                    sep
+                    btn("sidebar", on: !sidebarCollapsed, help: "sidebar  ⌘B") { sidebarCollapsed.toggle() }
+                    btn("git", on: gitPanel, help: "git panel  ⌘⌥B") { gitPanel.toggle() }
+                    sep
+                    btn("find", help: "find in this tab  ⌘F · next ⌘G") {
+                        let item = NSMenuItem()
+                        item.tag = NSTextFinder.Action.showFindInterface.rawValue
+                        (NSApp.delegate as? AppDelegate)?.find(item)
+                    }
+                    sep
+                    btn("global ctx", on: ctxScope == "global", help: "context shared by every session") {
+                        ctxScope = ctxScope == "global" ? nil : "global"
+                    }
+                    .popover(isPresented: Binding(get: { ctxScope == "global" }, set: { if !$0 { ctxScope = nil } })) {
+                        ContextPanel(scope: "global", cwd: nil)
+                    }
+                    btn("tab ctx", on: ctxScope == "session", help: "context for this tab's session") {
+                        ctxScope = ctxScope == "session" ? nil : "session"
+                    }
+                    .popover(isPresented: Binding(get: { ctxScope == "session" }, set: { if !$0 { ctxScope = nil } })) {
+                        ContextPanel(scope: "session", cwd: controller.activeTab?.currentCwd)
+                    }
+                    sep
+                    btn("theme: " + theme.mode.rawValue, help: "cycle auto · light · dark") { theme.cycle() }
+                    btn("style: " + theme.user.id, help: "style profile — house: CW&T; plain: no emoticons, no bold, no grey-on-black, 12pt; ghostty: Ghostty colors, JetBrains Mono, Helvetica Now") { theme.cycleUser() }
+                    btn(hooksOn ? "alerts on" : "alerts off", on: hooksOn, help: "Claude Code hooks for working/attention alerts") {
+                        _ = HooksInstaller.install(); hooksOn = HooksInstaller.installed()
+                    }
+                    btn("set default", help: "make Knife the default terminal") { DefaultTerminal.register() }
+                    btn(executor ? "jobs: here" : "jobs: off", on: executor, help: "this Mac runs the phone's requests (jobs, project taps) — off when another Mac is the executor") {
+                        AppModel.shared.executor.toggle(); executor = AppModel.shared.executor
+                    }
+                    sep
+                    autoPickMenu
+                    }
+                    .padding(1) // room for the button borders, which a scroll view would clip
                 }
-                sep
-                btn("sidebar", on: !sidebarCollapsed, help: "sidebar  ⌘B") { sidebarCollapsed.toggle() }
-                btn("git", on: gitPanel, help: "git panel  ⌘⌥B") { gitPanel.toggle() }
-                sep
-                btn("find", help: "find in this tab  ⌘F · next ⌘G") {
-                    let item = NSMenuItem()
-                    item.tag = NSTextFinder.Action.showFindInterface.rawValue
-                    (NSApp.delegate as? AppDelegate)?.find(item)
-                }
-                sep
-                btn("global ctx", on: ctxScope == "global", help: "context shared by every session") {
-                    ctxScope = ctxScope == "global" ? nil : "global"
-                }
-                .popover(isPresented: Binding(get: { ctxScope == "global" }, set: { if !$0 { ctxScope = nil } })) {
-                    ContextPanel(scope: "global", cwd: nil)
-                }
-                btn("tab ctx", on: ctxScope == "session", help: "context for this tab's session") {
-                    ctxScope = ctxScope == "session" ? nil : "session"
-                }
-                .popover(isPresented: Binding(get: { ctxScope == "session" }, set: { if !$0 { ctxScope = nil } })) {
-                    ContextPanel(scope: "session", cwd: controller.activeTab?.currentCwd)
-                }
-                sep
-                btn("theme: " + theme.mode.rawValue, help: "cycle auto · light · dark") { theme.cycle() }
-                btn("style: " + theme.user.id, help: "style profile — house: CW&T; plain: no emoticons, no bold, no grey-on-black, 12pt; ghostty: Ghostty colors, JetBrains Mono, Helvetica Now") { theme.cycleUser() }
-                btn(hooksOn ? "alerts on" : "alerts off", on: hooksOn, help: "Claude Code hooks for working/attention alerts") {
-                    _ = HooksInstaller.install(); hooksOn = HooksInstaller.installed()
-                }
-                btn("set default", help: "make Knife the default terminal") { DefaultTerminal.register() }
-                btn(executor ? "jobs: here" : "jobs: off", on: executor, help: "this Mac runs the phone's requests (jobs, project taps) — off when another Mac is the executor") {
-                    AppModel.shared.executor.toggle(); executor = AppModel.shared.executor
-                }
-                sep
-                autoPickMenu
-                Spacer(minLength: 8)
                 if let tab = controller.activeTab, tab.opts.guest == nil { // which agent(s) the tab runs, then its model
                     AgentPicker(tab: tab, paper: Color(nsColor: theme.nsColor(theme.current.background))).id(tab.id)
                 }
@@ -432,7 +456,7 @@ struct FooterBar: View {
                 Text("v\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")")
                     .font(mono(9)).foregroundStyle(theme.faint).fixedSize()
             }
-            .padding(.horizontal, 10).padding(.vertical, 5)
+            .padding(.leading, 9).padding(.trailing, 10).padding(.vertical, 4)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { n in
             guard (n.object as? NSWindow) === controller.window else { return }

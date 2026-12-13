@@ -13,9 +13,12 @@ struct SessionDetailView: View {
     @EnvironmentObject var store: MirrorStore
     @Environment(\.colorScheme) private var scheme
     @State private var compose = Compose()
-    @State private var showTerminal = false
+    @AppStorage("showTerminal") private var showTerminal = false // the last pick sticks, every session
     @State private var verticalBar = false // the Duo cover screen's trailing bar is there
     @State private var showUsage = false
+    /// The option just tapped on a prompt card, and the screen it was tapped on: the card holds
+    /// still until the Mac answers with a newer screen (seconds, over CloudKit), or 15 s pass.
+    @State private var picked: (option: Int, stamp: Date, at: Date)?
 
     private var tab: MirroredTab? { store.tabs.first { $0.id == tabRecordName } }
     private var messages: [ChatMessage] { tab.flatMap { ChatTranscript.decode($0.chat) } ?? [] }
@@ -227,21 +230,31 @@ struct SessionDetailView: View {
         return ScreenPrompt.parse(screen.lines.map { $0.map(\.t).joined() }.joined(separator: "\n"))
     }
 
-    private func promptCard(_ p: ScreenPrompt, _ tab: MirroredTab) -> some View {
+    /// `optionsOnly` in the terminal view, where the question is on screen already.
+    private func promptCard(_ p: ScreenPrompt, _ tab: MirroredTab, optionsOnly: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let t = p.title { Text(t).font(mono(11, bold: true)).foregroundStyle(knifeOrange) }
-            ForEach(p.body, id: \.self) { Text($0).font(mono(12)) }
+            if !optionsOnly, let t = p.title { Text(t).font(mono(11, bold: true)).foregroundStyle(knifeOrange) }
+            if !optionsOnly { ForEach(p.body, id: \.self) { Text($0).font(mono(12)) } }
+            // a single-select tap is the answer: more taps before the Mac has it would pile up behind it
+            let sent = picked.flatMap { $0.stamp == tab.updatedAt && $0.at.timeIntervalSinceNow > -15 ? $0.option : nil }
             ForEach(p.options.indices, id: \.self) { i in
-                Button { store.send("\(i + 1)", to: tab) } label: {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    store.send("\(i + 1)", to: tab)
+                    if !p.multiSelect { picked = (i, tab.updatedAt, Date()) }
+                } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Text("\(i + 1)").font(mono(12, bold: true))
                         Text(p.options[i]).font(mono(12)).multilineTextAlignment(.leading)
                         Spacer(minLength: 0)
+                        if sent == i { Text("sending…").font(mono(10)).foregroundStyle(.secondary) }
                     }
                     .padding(.horizontal, 12).padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(knifeAccent.opacity(0.18)))
+                    .background(RoundedRectangle(cornerRadius: 10).fill(knifeAccent.opacity(sent == i ? 0.45 : 0.18)))
+                    .opacity(sent != nil && sent != i ? 0.4 : 1)
                 }
                 .buttonStyle(.plain)
+                .disabled(sent != nil)
             }
             if p.multiSelect {
                 Button { store.send(ScreenPrompt.multiSelectSubmit, to: tab) } label: {
@@ -288,6 +301,11 @@ struct SessionDetailView: View {
                     .font(mono(11)).foregroundStyle(.secondary)
                     .padding(.horizontal, 12).padding(.top, 8)
                     .background(.bar)
+                }
+                if let p = screenPrompt(tab) {
+                    promptCard(p, tab, optionsOnly: true)
+                        .padding(.horizontal, 12).padding(.top, 8)
+                        .background(.bar)
                 }
                 // its Submit row has no digit to type
                 ComposerBar(tab: tab, chat: false, multiSelect: screenPrompt(tab)?.multiSelect == true,
@@ -388,8 +406,8 @@ private struct ComposerBar: View {
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
             photoButton(size: 22)
-            ComposeField(text: $c.draft, focused: $c.focused, placeholder: "Message", onImage: attach, onReturn: submit)
-                .padding(.horizontal, 12).padding(.vertical, 8)
+            ComposeField(text: $c.draft, focused: $c.focused, placeholder: "Message",
+                         inset: UIEdgeInsets(top: 8, left: 12, bottom: 8, right: 12), onImage: attach, onReturn: submit)
                 .background(RoundedRectangle(cornerRadius: 18).fill(Color.primary.opacity(0.05)))
                 .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.primary.opacity(0.15), lineWidth: 1).allowsHitTesting(false))
             Button(action: stopping ? stop : submit) {
@@ -525,6 +543,7 @@ struct ComposeField: UIViewRepresentable {
     var focused: Binding<Bool> = .constant(false)
     let placeholder: String
     var maxLines = 5
+    var inset = UIEdgeInsets.zero   // padding inside the text view, so a tap on it still opens the keyboard
     var prose = false   // a dictated request rather than terminal input: autocorrect and capitals stay on
     var onImage: ((UIImage) -> Void)? = nil   // Paste with a picture on the clipboard attaches it
     let onReturn: () -> Void
@@ -536,7 +555,7 @@ struct ComposeField: UIViewRepresentable {
         tv.delegate = context.coordinator
         tv.backgroundColor = .clear
         tv.font = UIFont(name: "Space Mono", size: 13) ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
-        tv.textContainerInset = .zero
+        tv.textContainerInset = inset
         tv.textContainer.lineFragmentPadding = 0
         tv.returnKeyType = .send
         if !prose { // a command must arrive as typed: no “ ” for quotes, no — for --
@@ -546,9 +565,10 @@ struct ComposeField: UIViewRepresentable {
         let hint = context.coordinator.hint
         hint.text = placeholder; hint.font = tv.font; hint.textColor = .placeholderText
         hint.sizeToFit()
+        hint.frame.origin = CGPoint(x: inset.left, y: inset.top)
         tv.addSubview(hint)
         let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.hold(_:)))
-        hold.minimumPressDuration = 0.3
+        hold.minimumPressDuration = 0.5
         hold.delegate = context.coordinator
         tv.addGestureRecognizer(hold)
         return tv
@@ -568,7 +588,8 @@ struct ComposeField: UIViewRepresentable {
         guard let w = proposal.width, w > 0, w.isFinite else { return nil }
         let line = tv.font?.lineHeight ?? 18
         let h = tv.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
-        return CGSize(width: w, height: min(max(h, line), ceil(line * CGFloat(maxLines))))
+        let pad = inset.top + inset.bottom
+        return CGSize(width: w, height: min(max(h, line + pad), ceil(line * CGFloat(maxLines)) + pad))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
@@ -591,7 +612,7 @@ struct ComposeField: UIViewRepresentable {
                     tv.text = last
                     self.textViewDidChange(tv)
                 }
-                guard on else { return } // the first hold only asks for the mic
+                guard on else { tv.becomeFirstResponder(); return } // no mic (or asking for it): a hold is a tap
                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 hint.text = "listening…"; hint.sizeToFit()
                 tv.backgroundColor = UIColor(knifeAccent).withAlphaComponent(0.18)

@@ -112,6 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         git.keyEquivalentModifierMask = [.command, .option]; git.target = self
         let chat = view.addItem(withTitle: "Toggle Chat View", action: #selector(toggleChatView), keyEquivalent: "c")
         chat.keyEquivalentModifierMask = [.command, .option]; chat.target = self
+        let board = view.addItem(withTitle: "Toggle Board", action: #selector(toggleBoard), keyEquivalent: "k")
+        board.keyEquivalentModifierMask = [.command, .option]; board.target = self
         view.addItem(.separator())
         for i in 1...9 {
             let item = view.addItem(withTitle: "Tab \(i)", action: #selector(jumpToTab(_:)), keyEquivalent: "\(i)")
@@ -182,6 +184,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     @objc private func toggleChatView() {
         UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "chatView"), forKey: "chatView")
+        UserDefaults.standard.set(false, forKey: "boardView")
+    }
+    @objc private func toggleBoard() {
+        UserDefaults.standard.set(!UserDefaults.standard.bool(forKey: "boardView"), forKey: "boardView")
     }
     @objc func find(_ sender: NSMenuItem) { // also the footer's find button
         if let wc = front, wc.chatShowing {
