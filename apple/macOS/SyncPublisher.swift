@@ -27,6 +27,8 @@ final class SyncPublisher {
     }
     var subReady = false
     private var dirty: Set<Int> = []          // tab ids with unpublished output
+    private var deep: [Int: (count: Int, until: Date)] = [:] // tabs the phone asked for earlier messages of: how many, for how long
+    private var typed = Set<String>()         // inputs already applied (tab, ts, text): a phone's retry is not typed twice
     private var flushTimer: Timer?
     private var pollTimer: Timer?
     private var lastFlush: [Int: Date] = [:]
@@ -186,7 +188,8 @@ final class SyncPublisher {
         }
         guard !snaps.isEmpty else { return }
         // transcripts are files (and, without a hook-reported path, directory scans): read them off the main thread
-        let chats = await Task.detached { sources.map(TranscriptReader.chatData) }.value
+        let depths = snaps.map { s in deep[s.tabId].flatMap { $0.until > Date() ? $0.count : nil } ?? 50 }
+        let chats = await Task.detached { zip(sources, depths).map { TranscriptReader.chatData($0, depth: $1) } }.value
         for i in snaps.indices { snaps[i].chat = chats[i] }
         do { try await cloud.saveTabs(snaps) }
         catch {
@@ -241,8 +244,10 @@ final class SyncPublisher {
         // (`press` and `typeLine` share one queue): Claude Code reads a burst as pasted text —
         // seven taps on option 3 became the typed answer "3333333".
         var answered = Set<Int>()
+        if typed.count > 2000 { typed.removeAll() }
         for input in delta.inputs {
-            guard let tab = target(input.tabId, input.ts, input.recordID) else { continue }
+            guard let tab = target(input.tabId, input.ts, input.recordID),
+                  typed.insert("\(input.tabId)|\(input.ts.timeIntervalSince1970)|\(input.data.hashValue)").inserted else { continue }
             // a guest Mac sends several keystrokes in a record (Collab.send); the phone, one
             for text in input.data.split(separator: CloudSync.keySeparator).map(String.init) {
                 let menu = text.count <= 12 ? ScreenPrompt.parse(tab.view.plainScreen()) : nil
@@ -306,6 +311,12 @@ final class SyncPublisher {
         // phone viewed a tab → its "waiting for you" flag is acknowledged
         for seen in delta.seens {
             guard let tab = target(seen.tabId, seen.ts, seen.recordID) else { continue }
+            if seen.more { // 100 more each time it asks, for a quarter of an hour: every publish carries them
+                let now = deep[tab.id].flatMap { $0.until > Date() ? $0.count : nil } ?? 50
+                deep[tab.id] = (now + 100, Date().addingTimeInterval(900))
+                markDirty(tab.id, urgent: true)
+                continue
+            }
             if tab.attention { tab.attention = false; tabStateChanged(tab) }
         }
         try? await cloud.deleteRecords(consumed)

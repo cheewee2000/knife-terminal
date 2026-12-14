@@ -71,6 +71,21 @@ public enum ChatTranscript {
         return try? JSONDecoder().decode([ChatMessage].self, from: data)
     }
 
+    /// First in a published chat when the transcript goes back further than what was sent: the
+    /// phone draws it as "earlier messages" (asking the Mac for more); a build that does not know
+    /// it shows a dim line.
+    public static let earlierId = "knife-earlier"
+    public static let earlier = ChatMessage(id: earlierId, kind: .tool, text: "earlier messages are on the Mac")
+
+    /// What the phone shows when the Mac's published stretch (`tail`) is shorter than what it has
+    /// already been given (`known`): the older messages stay, the tail replaces the rest.
+    public static func merged(known: [ChatMessage], tail: [ChatMessage]) -> [ChatMessage] {
+        let body = tail.first?.id == earlierId ? Array(tail.dropFirst()) : tail
+        guard let first = body.first, let i = known.firstIndex(where: { $0.id == first.id }),
+              i > (known.first?.id == earlierId ? 1 : 0) else { return tail }
+        return Array(known[..<i]) + body
+    }
+
     /// Zen: only what was said to you. Each turn keeps its questions (with the reply that led
     /// up to them) and its final reply; tool calls and the replies along the way go. A turn
     /// still running shows no reply yet. A prompt typed mid-turn that Claude took in ends a

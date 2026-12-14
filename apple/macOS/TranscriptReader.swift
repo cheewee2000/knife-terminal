@@ -27,8 +27,17 @@ enum TranscriptReader {
         return Source(cwd: cwd, transcript: tab.transcriptPath, claimed: Set(others))
     }
 
-    static func chatData(_ src: Source) -> Data? {
-        chat(src).flatMap { ChatTranscript.encode(Array($0.msgs.suffix(50))) }
+    /// The newest `depth` messages, with the "earlier messages" marker when there are more. A
+    /// record holds 1 MB, the screen included: a stretch too big for it is halved until it fits.
+    static func chatData(_ src: Source, depth: Int = 50) -> Data? {
+        guard let msgs = chat(src)?.msgs else { return nil }
+        var n = depth
+        while true {
+            let page = (msgs.count > n ? [ChatTranscript.earlier] : []) + msgs.suffix(n)
+            guard let d = ChatTranscript.encode(page) else { return nil }
+            if d.count <= 600_000 || n <= 50 { return d }
+            n = max(50, n / 2)
+        }
     }
 
     /// Every message of the tab's transcript, plus which agent wrote it.

@@ -171,6 +171,8 @@ public struct RemoteSeen: Sendable {
     public let recordID: CKRecord.ID
     public let tabId: Int
     public let ts: Date
+    /// Not a viewing: the phone wants a longer stretch of this tab's chat (CloudSync.sendMore).
+    public var more: Bool { recordID.recordName.hasPrefix("more-") }
 }
 
 public struct ZoneDelta: Sendable {
@@ -528,23 +530,37 @@ public final class CloudSync: @unchecked Sendable {
     /// Typed into a tab: our own Mac's, or a shared one (then the record is a child of the
     /// host's Tab record, in the host's zone — that's what makes it part of the share).
     public func sendInput(to tab: MirroredTab, text: String) async throws {
-        guard let zone = tab.share else { return try await sendInput(tabId: tab.tabId, text: text) }
-        let r = CKRecord(recordType: "Input",
-                         recordID: CKRecord.ID(recordName: slot("input"), zoneID: zone.zoneID))
-        r["tabId"] = tab.tabId as CKRecordValue
-        r["data"] = text as CKRecordValue
-        r["ts"] = Date() as CKRecordValue
-        r.parent = CKRecord.Reference(recordID: CKRecord.ID(recordName: "tab-\(tab.tabId)", zoneID: zone.zoneID), action: .none)
-        try await modify(db: sharedDB, save: [r], delete: nil)
+        try await sendInput(tabId: tab.tabId, share: tab.share, text: text)
     }
 
-    public func sendInput(tabId: Int, text: String) async throws {
-        let r = CKRecord(recordType: "Input",
-                         recordID: CKRecord.ID(recordName: slot("input"), zoneID: zoneID))
+    /// `ts` is the input's identity as well as its time: a retry of a save that may have landed
+    /// carries the same one, and the Mac types a (tab, ts, text) once. (A field for an id would
+    /// need a Production schema deploy.)
+    public func sendInput(tabId: Int, share: SharedZone? = nil, text: String, ts: Date = Date()) async throws {
+        let zone = share?.zoneID ?? zoneID
+        let r = CKRecord(recordType: "Input", recordID: CKRecord.ID(recordName: slot("input"), zoneID: zone))
         r["tabId"] = tabId as CKRecordValue
         r["data"] = text as CKRecordValue
+        r["ts"] = ts as CKRecordValue
+        if share != nil {
+            r.parent = CKRecord.Reference(recordID: CKRecord.ID(recordName: "tab-\(tabId)", zoneID: zone), action: .none)
+        }
+        try await modify(db: share == nil ? nil : sharedDB, save: [r], delete: nil)
+    }
+
+    /// iOS: ask the Mac for a longer stretch of a tab's chat (it publishes the last 50 messages
+    /// until asked). A Seen record under another name — no new record type without a Production
+    /// schema deploy — so a Mac too old to know it only clears the tab's dot.
+    public func sendMore(tabId: Int) async throws {
+        let r = CKRecord(recordType: "Seen", recordID: CKRecord.ID(recordName: "more-\(tabId)", zoneID: zoneID))
+        r["tabId"] = tabId as CKRecordValue
         r["ts"] = Date() as CKRecordValue
         try await modify(save: [r], delete: nil)
+    }
+
+    /// One of our own tabs whole — its screen and chat — for the session being looked at.
+    public func fetchTab(_ tab: MirroredTab) async throws -> MirroredTab {
+        Self.tab(try await db.record(for: CKRecord.ID(recordName: "tab-\(tab.tabId)", zoneID: zoneID)), share: nil)
     }
 
     /// iOS: tell the Mac a tab was viewed (clears its attention flag).
@@ -621,14 +637,16 @@ public final class CloudSync: @unchecked Sendable {
     /// The zone's changes since the saved token — at most a few seconds' worth of pages;
     /// `more` says to call again. The token is saved with each batch, so a long catch-up
     /// survives the app being suspended instead of starting over each time.
-    public func fetchChanges() async throws -> ZoneDelta {
+    /// `rowsOnly` leaves a tab's screen and chat on the server (`rowKeys`): the phone's list has
+    /// no use for them, and they are nearly all of the bytes. `fetchTab` gets them for one tab.
+    public func fetchChanges(rowsOnly: Bool = false) async throws -> ZoneDelta {
         let t0 = Date()
         var delta = ZoneDelta()
         delta.full = changeToken == nil
         var token = changeToken, tombstones = 0, pages = 0
         do {
           repeat {
-            let (mods, deletions, next, moreComing) = try await zoneChanges(since: token)
+            let (mods, deletions, next, moreComing) = try await zoneChanges(db: db, zoneID: zoneID, since: token, keys: rowsOnly ? Self.rowKeys : nil)
             delta.absorb(mods, deletions: deletions)
             tombstones += deletions.count
             token = next; delta.more = moreComing; pages += 1
@@ -646,7 +664,7 @@ public final class CloudSync: @unchecked Sendable {
             // expensive path, and a server hiccup is not a reason to take it.
             Self.log("change token expired, resyncing from scratch")
             changeToken = nil
-            return try await fetchChanges()
+            return try await fetchChanges(rowsOnly: rowsOnly)
         } catch {
             Self.log("fetch failed: \(error)")
             throw error
@@ -768,16 +786,15 @@ public final class CloudSync: @unchecked Sendable {
         }
     }
 
-    private func zoneChanges(since token: CKServerChangeToken?) async throws
-        -> (mods: [CKRecord], deletions: [String], token: CKServerChangeToken?, more: Bool) {
-        try await zoneChanges(db: db, zoneID: zoneID, since: token)
-    }
+    /// A tab's row (everything but `styled` and `chat`) and a project list.
+    static let rowKeys: [CKRecord.FieldKey] = ["tabId", "title", "emoji", "cwd", "order", "cols", "rows", "working", "attention", "updatedAt", "list", "ts"]
 
-    private func zoneChanges(db: CKDatabase, zoneID: CKRecordZone.ID, since token: CKServerChangeToken?) async throws
+    private func zoneChanges(db: CKDatabase, zoneID: CKRecordZone.ID, since token: CKServerChangeToken?, keys: [CKRecord.FieldKey]? = nil) async throws
         -> (mods: [CKRecord], deletions: [String], token: CKServerChangeToken?, more: Bool) {
         try await withCheckedThrowingContinuation { cont in
             let cfg = CKFetchRecordZoneChangesOperation.ZoneConfiguration()
             cfg.previousServerChangeToken = token
+            cfg.desiredKeys = keys
             let op = CKFetchRecordZoneChangesOperation(recordZoneIDs: [zoneID], configurationsByRecordZoneID: [zoneID: cfg])
             var mods: [CKRecord] = []
             var deletions: [String] = []

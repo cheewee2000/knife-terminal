@@ -20,7 +20,34 @@ final class MirrorStore: ObservableObject {
     @Published var offline = false
     private let cloud = CloudSync(role: "ios")
     private var started = false
-    private var pendingInputs: [(tab: MirroredTab, text: String)] = []  // typed while offline; retried on refresh
+    /// Typed, not yet accepted by iCloud. On disk, so a relaunch still sends it; `ts` goes up
+    /// with every attempt, which is how the Mac knows a retry from a second input.
+    private struct Outgoing: Codable { var tabId: Int; var share: SharedZone?; var text: String; var ts = Date() }
+    private var pendingInputs: [Outgoing] = [] {
+        didSet { try? JSONEncoder().encode(pendingInputs).write(to: cacheURL.deletingLastPathComponent().appendingPathComponent("outbox.json"), options: .atomic) }
+    }
+    // ─── Rows first: the list fetches tabs without their screen and chat; those come for the tab being looked at ───
+    private var staleBodies: Set<String> = []   // tabs whose row is newer than the screen and chat held for them
+    private var viewing: String?                // the session on screen
+    private var widgetBody = Date.distantPast   // when a screen was last fetched for the widget's usage bars
+
+    func view(_ id: String) {
+        viewing = id
+        if staleBodies.contains(id) { Task { await refresh() } }
+    }
+    func unview(_ id: String) { if viewing == id { viewing = nil } }
+
+    /// Ask the Mac for a longer stretch of this chat, then look for it.
+    func askEarlier(_ tab: MirroredTab) {
+        Task {
+            do { try await cloud.sendMore(tabId: tab.tabId) }
+            catch { syncError = "request not sent: \(error.localizedDescription)"; return }
+            for _ in 0..<8 {
+                try? await Task.sleep(for: .seconds(1))
+                await refresh()
+            }
+        }
+    }
 
     // ─── Local cache: last mirrored state survives relaunch + works offline ───
 
@@ -63,6 +90,8 @@ final class MirrorStore: ObservableObject {
         // cache existed the token outlived the in-memory tabs, so a relaunch
         // only ever showed tabs that changed after the previous run.)
         if !loadCache() { cloud.resetChangeToken() }
+        if let d = try? Data(contentsOf: cacheURL.deletingLastPathComponent().appendingPathComponent("outbox.json")),
+           let waiting = try? JSONDecoder().decode([Outgoing].self, from: d) { pendingInputs = waiting }
         CloudSync.log("startup: cached tabs=\(tabs.count)")
         await refresh()
     }
@@ -134,7 +163,7 @@ final class MirrorStore: ObservableObject {
         await flushPendingInputs()
         step = "fetchChanges"
         var delta: ZoneDelta
-        do { delta = try await cloud.fetchChanges() }
+        do { delta = try await cloud.fetchChanges(rowsOnly: true) }
         catch {
             set(\.offline, (error as? CKError).map { [.networkUnavailable, .networkFailure].contains($0.code) } ?? true)
             set(\.syncError, offline ? "offline" : "\(error.localizedDescription)")
@@ -145,6 +174,29 @@ final class MirrorStore: ObservableObject {
         set(\.syncError, delta.more ? "catching up…" : nil)
         catchingUp = delta.more
         if !delta.garbage.isEmpty { Task { try? await cloud.deleteRecords(delta.garbage) } }
+        // The fetch brought rows only: a changed tab keeps the screen and chat held for it…
+        let held = Dictionary(tabs.map { ($0.id, $0) }) { a, _ in a }
+        for i in delta.tabs.indices {
+            if let h = held[delta.tabs[i].id] { delta.tabs[i].styled = h.styled; delta.tabs[i].chat = h.chat }
+            staleBodies.insert(delta.tabs[i].id)
+        }
+        // …except the one being looked at, fetched whole so its row and its screen change together
+        // (a newer row over the old screen let a just-answered prompt card come back for a moment),
+        // and, every few minutes, the newest one: the widget reads the usage bars off a screen.
+        step = "fetchTab"
+        var want = [viewing].compactMap { $0 }.filter(staleBodies.contains)
+        if widgetBody.timeIntervalSinceNow < -300,
+           let t = (delta.tabs + tabs).filter({ staleBodies.contains($0.id) }).max(by: { $0.updatedAt < $1.updatedAt }) {
+            widgetBody = Date()
+            if !want.contains(t.id) { want.append(t.id) }
+        }
+        for id in want {
+            guard let row = delta.tabs.first(where: { $0.id == id }) ?? held[id] else { staleBodies.remove(id); continue }
+            delta.tabs.removeAll { $0.id == id }
+            guard let full = try? await cloud.fetchTab(row) else { continue } // stays as it was, row and all; the next refresh tries again
+            delta.tabs.append(full)
+            staleBodies.remove(id)
+        }
         // Catching up walks the zone's whole history before it reaches the live tabs: show them
         // from a query meanwhile (everything on the first page, then what changed, every 8s).
         if delta.full || delta.more && liveQueried.timeIntervalSinceNow < -8 {
@@ -153,6 +205,7 @@ final class MirrorStore: ObservableObject {
             do {
                 let (live, names) = try await cloud.queryLive(since: delta.full ? nil : tabs.filter { $0.share == nil }.map(\.updatedAt).max())
                 delta.tabs += live.tabs
+                for t in live.tabs { staleBodies.remove(t.id) } // the query brings tabs whole
                 delta.projects.merge(live.projects) { _, new in new }
                 // the query is the present; the catch-up's pages are the past
                 delta.deletedTabRecordNames = delta.deletedTabRecordNames.filter { !names.contains($0) }
@@ -180,6 +233,7 @@ final class MirrorStore: ObservableObject {
         let rank = Dictionary(uniqueKeysWithValues: (UserDefaults.standard.stringArray(forKey: Self.orderKey) ?? []).enumerated().map { ($1, $0) })
         func key(_ t: MirroredTab) -> (Int, Int, Int) { (rank[t.id] ?? Int.max, t.share != nil ? 1 : 0, t.order) }
         tabs = byId.values.sorted { key($0) < key($1) }
+        staleBodies.formIntersection(byId.keys)
         if delta.full { projectLists = [:] }
         for (name, refs) in delta.projects { projectLists[name] = refs }
         for name in delta.deletedProjectRecordNames { projectLists.removeValue(forKey: name) }
@@ -191,11 +245,9 @@ final class MirrorStore: ObservableObject {
         try? await UNUserNotificationCenter.current().setBadgeCount(badge)
     }
 
-    /// Keystrokes go up immediately; if that fails (offline) they wait for the
-    /// next refresh. In-memory only — a relaunch drops them.
-    // ponytail: unpersisted queue, write it into the cache file if lost drafts become a complaint
+    /// Keystrokes go up immediately; if that fails (offline) they wait, on disk, for the next refresh.
     func send(_ text: String, to tab: MirroredTab) {
-        pendingInputs.append((tab, text))
+        pendingInputs.append(Outgoing(tabId: tab.tabId, share: tab.share, text: text))
         hurry?.cancel()
         hurry = Task {
             await flushPendingInputs()
@@ -216,7 +268,9 @@ final class MirrorStore: ObservableObject {
         flushing = true
         defer { flushing = false }
         while let next = pendingInputs.first {
-            do { try await cloud.sendInput(to: next.tab, text: next.text) }
+            // typed into a terminal: one that waited this long is no longer what you meant to send
+            if next.ts.timeIntervalSinceNow < -600 { pendingInputs.removeFirst(); CloudSync.log("dropped an input that waited over 10 min"); continue }
+            do { try await cloud.sendInput(tabId: next.tabId, share: next.share, text: next.text, ts: next.ts) }
             catch { syncError = "send failed: \(error.localizedDescription)"; return }
             pendingInputs.removeFirst()
         }

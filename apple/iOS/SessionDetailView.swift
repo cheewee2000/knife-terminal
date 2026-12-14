@@ -22,7 +22,11 @@ struct SessionDetailView: View {
     @State private var picked: (option: Int, stamp: Date, at: Date)?
 
     private var tab: MirroredTab? { store.tabs.first { $0.id == tabRecordName } }
-    private var messages: [ChatMessage] { tab.flatMap { ChatTranscript.decode($0.chat) } ?? [] }
+    /// What the Mac publishes now, on top of the earlier messages it sent when asked (it goes back to the last 50 after a while).
+    // ponytail: the earlier ones are held by this view; leave the session and they are asked for again
+    private var messages: [ChatMessage] { ChatTranscript.merged(known: held, tail: tab.flatMap { ChatTranscript.decode($0.chat) } ?? []) }
+    @State private var held: [ChatMessage] = []
+    @State private var askedEarlier: Date?
     /// Sent, not yet back from the Mac (seconds, over CloudKit): shown greyed at once.
     private struct Echo { var text: String; var sent = Date(); var after: String?; var stamp: Date }
     @State private var echoes: [Echo] = []
@@ -67,13 +71,15 @@ struct SessionDetailView: View {
     }
 
     var body: some View {
-        let msgs = messages // decoded once per redraw
+        let all = messages // decoded once per redraw
+        let earlier = all.first?.id == ChatTranscript.earlierId // the transcript goes back further than this
+        let msgs = earlier ? Array(all.dropFirst()) : all
         return Group {
             if let tab {
                 if showTerminal || msgs.isEmpty {
                     terminalView(tab, msgs)
                 } else {
-                    chatView(tab, msgs)
+                    chatView(tab, msgs, earlier: earlier && tab.share == nil)
                 }
             } else {
                 Text("session closed on the Mac").font(mono(12)).foregroundStyle(.secondary)
@@ -84,12 +90,15 @@ struct SessionDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             compose.key = "draft." + tabRecordName
+            store.view(tabRecordName)
             if let tab { store.markSeen(tab) }
             if DemoData.enabled {
                 if DemoData.showTerminal { showTerminal = true }
                 if DemoData.showUsage { showUsage = true }
             }
         }
+        .onDisappear { store.unview(tabRecordName) }
+        .onChange(of: tab?.chat) { held = messages }
         .onChange(of: tab?.attention ?? false) { _, waiting in
             if waiting, let tab { store.markSeen(tab) } // arrived while already viewing
         }
@@ -165,7 +174,7 @@ struct SessionDetailView: View {
 
     // ─── Chat rendering of the Claude session (transcript from the Mac) ───
 
-    private func chatView(_ tab: MirroredTab, _ msgs: [ChatMessage]) -> some View {
+    private func chatView(_ tab: MirroredTab, _ msgs: [ChatMessage], earlier: Bool) -> some View {
         let shown = (zen ? ChatTranscript.zen(msgs, working: tab.working) : msgs) + pending(tab, msgs, terminal: false).map {
             ChatMessage(id: "echo-\($0.sent.timeIntervalSince1970)", kind: .user, text: $0.text, detail: "sending")
         }
@@ -173,6 +182,14 @@ struct SessionDetailView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 14) {
+                        if earlier {
+                            let asking = askedEarlier.map { $0.timeIntervalSinceNow > -10 } ?? false
+                            Button { askedEarlier = Date(); store.askEarlier(tab) } label: {
+                                Text(asking ? "asking the Mac…" : "earlier messages").font(mono(11)).foregroundStyle(.secondary)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 6)
+                            }
+                            .buttonStyle(.plain).disabled(asking)
+                        }
                         ForEach(shown) { m in messageRow(m) }
                         if let p = screenPrompt(tab) { promptCard(p, tab) }
                         if tab.working { workingRow }
@@ -186,6 +203,10 @@ struct SessionDetailView: View {
                     DispatchQueue.main.async {
                         withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo("chat-bottom", anchor: .bottom) }
                     }
+                }
+                .onChange(of: shown.first?.id ?? "") { was, _ in // earlier messages arrived above: stay where you were reading
+                    askedEarlier = nil
+                    if !was.isEmpty { DispatchQueue.main.async { proxy.scrollTo(was, anchor: .top) } }
                 }
                 .onChange(of: compose.focused) { _, focused in
                     if focused { proxy.scrollTo("chat-bottom", anchor: .bottom) }

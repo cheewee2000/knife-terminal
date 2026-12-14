@@ -1,6 +1,6 @@
 # Knife Terminal
 
-`CWT_STE3XM1_2607` · accent `#B1A57E` · v1.4.57
+`CWT_STE3XM1_2607` · accent `#B1A57E` · v1.4.58
 
 CW&T's own terminal. Native Swift — SwiftUI + [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) on macOS, with an iOS companion app that mirrors the Mac's live sessions over CloudKit. (The original Electron app lives in `legacy/electron/`.)
 
@@ -43,6 +43,9 @@ Needs Xcode signed into the CW&T Studio developer account (team `L6DVQR8JB9`) �
 - Push notification when Claude Code is waiting for you in any tab; app badge counts waiting tabs.
 - Closed projects are listed below live sessions — tap one and the Mac opens it in a new tab (running `claude`), which mirrors back to the phone within seconds.
 - Latency: silent CloudKit pushes when available, 10 s polling as fallback.
+- Rows first: the session list fetches each tab's row only (title, status); the screen and chat are fetched for the session you have open, whole, so a row and its screen change together.
+- Earlier messages: a chat longer than 50 messages has `earlier messages` at its top; tapping it asks the Mac for 100 more (the Mac publishes the longer stretch for 15 minutes, the phone keeps what it was sent while the session stays open).
+- Sending: what you type is written to disk until iCloud takes it, so a relaunch still sends it (an input that waited over 10 minutes is dropped: it would be typed into a terminal that has moved on). A retry carries the same timestamp and the Mac types a (tab, timestamp, text) once.
 - **Widget** (Home Screen small / medium, Lock Screen rectangular / circular / inline): which tabs are waiting (solid square) or working (hollow), plus the usage bars; a tap opens the waiting tab. The app writes a snapshot to the app group `group.com.cwandt.knifeterminal` after each sync and reloads the widget; in the background that rides on the silent pushes, which iOS throttles — the time in the corner is how old the picture is.
 
 ## Collaborative mode: invite someone into a session

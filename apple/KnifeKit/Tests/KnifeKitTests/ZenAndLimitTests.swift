@@ -18,6 +18,17 @@ final class ZenAndLimitTests: XCTestCase {
         XCTAssertEqual(ChatTranscript.zen(msgs, working: false).map(\.id), ["u1", "a2", "u2", "a3", "q", "u3", "a5"])
     }
 
+    func testEarlierMessagesStay() {
+        func m(_ id: String) -> ChatMessage { ChatMessage(id: id, kind: .assistant, text: id) }
+        let e = ChatTranscript.earlier
+        let known = [e, m("1"), m("2"), m("3"), m("4")]            // the Mac sent a long stretch…
+        let tail = [e, m("3"), m("4"), m("5")]                     // …then went back to the tail
+        XCTAssertEqual(ChatTranscript.merged(known: known, tail: tail).map(\.id), [e.id, "1", "2", "3", "4", "5"])
+        XCTAssertEqual(ChatTranscript.merged(known: [m("3"), m("4")], tail: [m("1"), m("2"), m("3"), m("4")]).map(\.id), ["1", "2", "3", "4"]) // a longer one replaces
+        XCTAssertEqual(ChatTranscript.merged(known: known, tail: [m("9")]).map(\.id), ["9"])   // another session: start over
+        XCTAssertEqual(ChatTranscript.merged(known: [e, m("3")], tail: [m("3"), m("4")]).map(\.id), ["3", "4"]) // nothing earlier after all
+    }
+
     func testTurnSeconds() {
         let msgs = ChatTranscript.parse(jsonlLines: [
             #"{"type":"user","uuid":"u","timestamp":"2026-12-14T10:00:00.000Z","message":{"role":"user","content":"go"}}"#,

@@ -174,7 +174,9 @@ final class Collab: NSObject, NSCloudSharingServiceDelegate {
     }
 
     /// The host's transcript tail, for the chat view of a guest tab.
-    func chat(_ id: String) -> [ChatMessage] { mirrored[id].flatMap { ChatTranscript.decode($0.chat) } ?? [] }
+    func chat(_ id: String) -> [ChatMessage] {
+        (mirrored[id].flatMap { ChatTranscript.decode($0.chat) } ?? []).filter { $0.id != ChatTranscript.earlierId }
+    }
 
     // ─── Guest typing → host ───
     // One record on its way at a time, and what is typed meanwhile goes in the next: saves sent
