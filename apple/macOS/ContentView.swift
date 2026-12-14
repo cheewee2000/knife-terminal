@@ -153,7 +153,7 @@ struct SidebarView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     ForEach(shownTabs) { tab in
                         TabRow(tab: tab, active: tab.id == controller.activeId,
-                               activate: { controller.activate(tab.id); boardView = false }, // picking a session leaves the board
+                               activate: { controller.activate(tab.id); boardView = false; query = ""; searchFocused = false }, // picking a session leaves the board and the search
                                close: { controller.closeTab(tab.id) })
                             .opacity(draggingTabId == tab.id ? 0.4 : 1.0)
                             .onDrag {

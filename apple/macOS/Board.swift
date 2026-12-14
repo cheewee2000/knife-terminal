@@ -34,7 +34,33 @@ final class Board: ObservableObject {
         save(); pump()
     }
 
-    func remove(_ id: String) { tasks.removeAll { $0.id == id }; save() }
+    func remove(_ id: String) {
+        tasks.removeAll { $0.id == id }
+        try? FileManager.default.removeItem(atPath: Self.stepsFile(id))
+        save()
+    }
+
+    // ─── The agent's checklist: asked for with the task, read off disk into its card ───
+
+    static func stepsFile(_ id: String) -> String { Manifest.dir + "/steps/\(id).md" }
+
+    /// What is typed for a task: its text, and a request to keep a checklist the card can show.
+    // ponytail: outside the project so no repo is littered; an agent not in auto / bypass mode asks before writing there.
+    static func brief(_ t: BoardTask) -> String {
+        t.text + " (Knife board: before starting, write your plan to \(stepsFile(t.id)) as a checklist, one \"- [ ] step\" line per step, 3 to 8 steps."
+            + " When a step is finished, change its line to \"- [x] step\". Don't mention the checklist in your reply.)"
+    }
+
+    private func readSteps() {
+        for i in tasks.indices where tasks[i].state == .started {
+            if let s = try? String(contentsOfFile: Self.stepsFile(tasks[i].id), encoding: .utf8), s != tasks[i].steps { tasks[i].steps = s }
+        }
+    }
+
+    /// A checklist file lives only while its task runs; the task keeps the text.
+    private func sweep() {
+        for t in tasks where t.state != .started { try? FileManager.default.removeItem(atPath: Self.stepsFile(t.id)) }
+    }
     func clearDone() { tasks.removeAll { $0.state == .done }; save() }
 
     /// A card's button, or the card dropped on a column: back to to-do, start (`queued`), or done.
@@ -43,8 +69,8 @@ final class Board: ObservableObject {
               !(state == .queued && tasks[i].state == .started) else { return }
         tasks[i].state = state
         tasks[i].doneAt = state == .done ? Date() : nil
-        if state != .done { tasks[i].result = nil }
-        save(); pump()
+        if state != .done { tasks[i].result = nil; tasks[i].steps = nil }
+        sweep(); save(); pump()
     }
 
     /// The open agent session a project's tasks go to: a tab of this Mac in that folder with an agent in front.
@@ -58,26 +84,29 @@ final class Board: ObservableObject {
     /// or handed to a new Claude tab as its first prompt.
     private func pump() {
         var started = false
+        try? FileManager.default.createDirectory(atPath: Manifest.dir + "/steps", withIntermediateDirectories: true)
         for t in tasks.next() {
+            try? FileManager.default.removeItem(atPath: Self.stepsFile(t.id)) // a checklist left by a run that was cut short
             if let tab = session(for: t.project) {
                 // ponytail: `working` drops when you type into a tab mid-turn; a task sent then is queued by
                 // Claude and the earlier turn's Stop marks it done. Tie tasks to UserPromptSubmit if that bites.
                 guard !tab.working, ScreenPrompt.parse(tab.view.plainScreen()) == nil else { continue } // busy: the next look tries again
-                tab.view.typeLine(t.text)
+                tab.view.typeLine(Self.brief(t))
             } else {
                 Projects.touch(t.project)
-                let first = t.text.hasPrefix("-") ? " " + t.text : t.text // a leading dash would read as an option
+                let first = (t.text.hasPrefix("-") ? " " : "") + Self.brief(t) // a leading dash would read as an option
                 (AppModel.shared.frontWindow() ?? AppModel.shared.newWindow(withTab: false))
                     .addTab(TabOptions(cwd: t.project, cmd: "claude " + shellQuote(first),
                                        title: (t.project as NSString).lastPathComponent, restoreCmd: "claude -c"), activateIt: false)
             }
-            if let i = tasks.firstIndex(where: { $0.id == t.id }) { tasks[i].state = .started; started = true }
+            if let i = tasks.firstIndex(where: { $0.id == t.id }) { tasks[i].state = .started; tasks[i].steps = nil; started = true }
         }
         if started { save() }
     }
 
     /// A turn ended in `tab` (AppModel, at Stop): the tasks started in it are done, and the next queued one goes in.
     func turnEnded(_ tab: TabModel) {
+        readSteps()
         var any = false
         for p in Set(tasks.filter { $0.state == .started }.map(\.project)) where session(for: p) === tab {
             if tasks.finish(project: p, result: AppModel.gist(tab.lastReply)) { any = true }
@@ -88,7 +117,7 @@ final class Board: ObservableObject {
             tasks.record(session: Self.key(tab), text: asked.count > 300 ? String(asked.prefix(299)) + "…" : asked,
                          project: tab.sessionCwd ?? tab.opts.cwd ?? tab.currentCwd ?? "", result: AppModel.gist(tab.lastReply))
         }
-        save(); pump()
+        sweep(); save(); pump()
     }
 
     /// What a session's done card is filed under: the agent's session, so a restored tab finds its card again.
@@ -107,7 +136,7 @@ final class Board: ObservableObject {
     /// One look at every task and session, starting whatever was waiting on a busy session.
     // ponytail: reads each session's screen on every look (1 s while the board is up); cache per tab if it shows in a profile.
     func look() -> Columns {
-        pump()
+        pump(); readSteps()
         var c = Columns(), shown = Set<Int>()
         let tabs = AppModel.shared.windows.flatMap(\.tabs)
         let prompts = Dictionary(tabs.compactMap { t in ScreenPrompt.parse(t.view.plainScreen()).map { (t.id, $0) } }) { a, _ in a }
@@ -232,6 +261,7 @@ struct BoardPane: View {
 
     private func card(_ c: Board.Card) -> some View {
         let working = c.prompt == nil && (c.task?.state == .started || (c.task == nil && c.tab?.working == true))
+        let live = [c.tab?.activity ?? "thinking", c.tab?.workingSince.map(Self.ago)].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(c.task.map { ($0.project as NSString).lastPathComponent } ?? c.tab?.title ?? "")
@@ -244,14 +274,19 @@ struct BoardPane: View {
             }
             if let t = c.task { Text(t.text).font(mono(11)).fixedSize(horizontal: false, vertical: true) }
             else if working, let p = c.tab?.lastPrompt { Text(p).font(mono(11)).lineLimit(4) } // what it was asked
+            if let t = c.task, t.state == .done { // the plan it worked through, as it left it
+                ForEach(Array(t.checklist.prefix(8).enumerated()), id: \.offset) { _, s in
+                    Text((s.done ? "[x] " : "[ ] ") + s.text).font(mono(10)).foregroundStyle(theme.muted).lineLimit(1)
+                }
+            }
             if let p = c.prompt, let tab = c.tab {
                 decision(p, tab, c.id)
             } else if working {
                 HStack(spacing: 6) {
                     PulseDot(color: Color(red: 0xB1 / 255.0, green: 0xA5 / 255.0, blue: 0x7E / 255.0), size: 6)
-                    Text([c.tab?.activity ?? "thinking", c.tab?.workingSince.map(Self.ago)].compactMap { $0 }.joined(separator: " · "))
-                        .font(mono(10)).foregroundStyle(theme.muted).lineLimit(1)
+                    Text(c.task?.progress ?? live).font(mono(10)).foregroundStyle(theme.muted).lineLimit(2) // "3 of 7 · the step it is on"
                 }
+                if c.task?.progress != nil { Text(live).font(mono(9)).foregroundStyle(theme.faint).lineLimit(1).padding(.leading, 12) }
             } else if let r = c.task?.result ?? (c.task == nil ? c.tab.map({ AppModel.gist($0.lastReply) }) : nil), !r.isEmpty {
                 Text(r).font(mono(10)).foregroundStyle(theme.muted).lineLimit(4)
             }

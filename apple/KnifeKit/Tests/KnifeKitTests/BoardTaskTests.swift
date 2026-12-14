@@ -19,6 +19,15 @@ final class BoardTaskTests: XCTestCase {
         XCTAssertFalse(tasks.finish(project: "/p", result: nil))   // nothing running there now
     }
 
+    func testChecklistProgress() {
+        var t = BoardTask(text: "ship it", project: "/p")
+        XCTAssertNil(t.progress)
+        t.steps = "# plan\n- [x] read the code\n- [X] write the fix\n- [ ] run the tests\n* [ ] commit\nnotes"
+        XCTAssertEqual(t.progress, "2 of 4 · run the tests")
+        t.steps = "- [x] one\n- [x] two"
+        XCTAssertEqual(t.progress, "2 of 2")
+    }
+
     // a session's finished turns keep one done card: the latest
     func testSessionKeepsOneDoneCard() {
         var tasks = [BoardTask(text: "task", project: "/p")]

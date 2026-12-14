@@ -13,6 +13,7 @@ public struct BoardTask: Codable, Identifiable, Equatable, Sendable {
     public var state: State
     public var result: String?   // the agent's last words when its turn ended
     public var doneAt: Date?
+    public var steps: String?    // the agent's checklist for it, as written: "- [ ] step" / "- [x] step" lines
     public var session: String?  // set on a card that is a session's last turn rather than a task from the board
 
     public init(text: String, project: String) {
@@ -20,6 +21,22 @@ public struct BoardTask: Codable, Identifiable, Equatable, Sendable {
         self.text = text
         self.project = project
         state = .todo
+    }
+}
+
+public extension BoardTask {
+    /// The agent's checklist, a line per step; anything that is not a "- [ ]" / "- [x]" line is skipped.
+    var checklist: [(done: Bool, text: String)] {
+        (steps ?? "").split(separator: "\n").compactMap { line in
+            line.firstMatch(of: #/^\s*[-*]\s*\[([ xX])\]\s*(.+)$/#).map { ($0.1 != " ", String($0.2)) }
+        }
+    }
+
+    /// "3 of 7 · the step it is on"; nil until there is a checklist.
+    var progress: String? {
+        let c = checklist
+        guard !c.isEmpty else { return nil }
+        return "\(c.filter(\.done).count) of \(c.count)" + (c.first { !$0.done }.map { " · " + $0.text } ?? "")
     }
 }
 

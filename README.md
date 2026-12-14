@@ -1,6 +1,6 @@
 # Knife Terminal
 
-`CWT_STE3XM1_2607` · accent `#B1A57E` · v1.4.56
+`CWT_STE3XM1_2607` · accent `#B1A57E` · v1.4.57
 
 CW&T's own terminal. Native Swift — SwiftUI + [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) on macOS, with an iOS companion app that mirrors the Mac's live sessions over CloudKit. (The original Electron app lives in `legacy/electron/`.)
 
@@ -19,7 +19,7 @@ Needs Xcode signed into the CW&T Studio developer account (team `L6DVQR8JB9`) �
 - **Zen** (`zen` in the footer while chat is up; the leaf on the phone): the chat shows only your prompts, Claude's questions and each turn's final reply — tool calls and the replies along the way are hidden, and a running turn shows just `working…`. Permission prompts always show; opening find (⌘F) shows everything again.
 - **Prompt recall**: ↑ in an empty chat composer brings back the session's earlier prompts, ↓ steps forward (past the newest: empty). Edit one and it is a normal draft.
 - **Cite** (`cite` beside the composer, ⌘'): select text in a reply, then cite — it lands in the composer as a `>` quote to answer under.
-- **Board** (`board` in the footer, ⌘⌥K): to do · working · needs you · done. Tasks belong to a project and are typed into its agent session (or a new Claude tab); every other session is a card too. A working card pulses and says what the turn was asked, the tool running now (`Bash · make mac`) and how long it has run. A menu up in a session is a card in needs you, answered from the board. A finished turn stays in done — what was asked, the last paragraph of the reply, how long ago, `new` until you have looked — one card per session, replaced by that session's next turn; `clear` empties the column.
+- **Board** (`board` in the footer, ⌘⌥K): to do · working · needs you · done. Tasks belong to a project and are typed into its agent session (or a new Claude tab); every other session is a card too. A task started from the board asks its agent to keep a checklist (`~/.knife/steps/<task>.md`, removed when the task ends): its working card reads `3 of 7 · the step it is on`, and its done card keeps the ticked list. A working card pulses and says what the turn was asked, the tool running now (`Bash · make mac`) and how long it has run. A menu up in a session is a card in needs you, answered from the board. A finished turn stays in done — what was asked, the last paragraph of the reply, how long ago, `new` until you have looked — one card per session, replaced by that session's next turn; `clear` empties the column.
 - **Tab status**: each sidebar row says where its session is and counts the time: `working 4m`, `needs you`, `done 2h` until you look (then just `2h`), `limit`. A finished turn chimes Glass; a permission prompt waiting on you chimes Ping.
 - **Turn minimap**: a rail beside the chat with one mark per prompt. Hover shows the prompt and how its turn ended; click scrolls there.
 - **Turn duration**: a finished turn ends with `worked for 4m 12s` (turns of 10 s or more, Claude Code only), and the working… line counts up.
