@@ -164,6 +164,7 @@ struct SidebarView: View {
                                 targetId: tab.id, dragging: $draggingTabId, controller: controller))
                             .contextMenu {
                                 if let dir = tab.currentCwd ?? tab.opts.cwd { agentMenu(dir) }
+                                if let f = tab.fork { Button("Fork Session to a New Tab") { controller.addTab(f) } }
                                 if tab.opts.guest == nil {
                                     Button("Invite to Session…") { Collab.shared.invite(tab) }
                                 } else {
@@ -269,6 +270,10 @@ struct SidebarView: View {
     @ViewBuilder
     private func projectMenu(_ p: Project, local: Bool) -> some View {
         if local { agentMenu(p.path) }
+        if local, FileManager.default.fileExists(atPath: p.path + "/.git") {
+            // its own branch and folder (claude --worktree): a second agent in the repo that can't collide with the first
+            Button("Open Claude in a Worktree") { AppModel.shared.dispatchOpen(p.path, cmd: "claude --worktree") }
+        }
         if local {
             Button("Open Folder in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: p.path)) }
         }
@@ -391,6 +396,8 @@ struct FooterBar: View {
     @AppStorage("gitPanel") private var gitPanel = false
     @AppStorage("chatView") private var chatView = false
     @AppStorage("boardView") private var boardView = false
+    @AppStorage("chatZen") private var chatZen = false
+    @AppStorage("resumeAtReset") private var resumeAtReset = true // TabModel.resumeAtReset reads the same key
     @State private var hooksOn = HooksInstaller.installed()
     @State private var executor = AppModel.shared.executor
     @State private var ctxScope: String? = nil
@@ -409,6 +416,9 @@ struct FooterBar: View {
                         btn("terminal", on: !chatView && !boardView, help: "terminal view  ⌘⌥C") { chatView = false; boardView = false }
                         btn("chat", on: chatView && !boardView, help: "chat view  ⌘⌥C") { chatView = true; boardView = false }
                             btn("board", on: boardView, help: "board: tasks per project, decisions waiting on you, progress  ⌘⌥K") { boardView.toggle() }
+                    }
+                    if chatView && !boardView {
+                        btn("zen", on: chatZen, help: "zen: chat shows only your prompts, questions and each turn's final reply") { chatZen.toggle() }
                     }
                     sep
                     btn("sidebar", on: !sidebarCollapsed, help: "sidebar  ⌘B") { sidebarCollapsed.toggle() }
@@ -444,6 +454,7 @@ struct FooterBar: View {
                     }
                     sep
                     autoPickMenu
+                    resumeButton
                     }
                     .padding(1) // room for the button borders, which a scroll view would clip
                 }
@@ -470,6 +481,16 @@ struct FooterBar: View {
     /// (TabModel.autoAnswer); while one is pending in this tab the label counts down to it.
     private var autoPickMenu: some View {
         TimelineView(.periodic(from: .now, by: 1)) { ctx in autoPickLabel(now: ctx.date) }
+    }
+
+    /// Resume at reset (TabModel.armResume): on/off, and while this tab waits out a usage limit, when it goes on.
+    private var resumeButton: some View {
+        TimelineView(.periodic(from: .now, by: 2)) { _ in
+            let at = controller.activeTab?.resumeAt
+            let when = at.map { $0.formatted(Calendar.current.isDateInToday($0) ? .dateTime.hour().minute() : .dateTime.weekday().hour().minute()) }
+            btn(when.map { "resumes " + $0 } ?? (resumeAtReset ? "limit: resume" : "limit: wait"), on: resumeAtReset,
+                help: "a tab stopped on the usage limit continues by itself when the limit resets") { resumeAtReset.toggle() }
+        }
     }
 
     private func autoPickLabel(now: Date) -> some View {
@@ -582,6 +603,9 @@ struct TabRow: View {
             Text(tab.title).font(mono(11, bold: active)).lineLimit(1)
                 .foregroundStyle(active ? theme.tabActive : theme.tabInactive)
             Spacer(minLength: 0)
+            TimelineView(.periodic(from: .now, by: tab.working ? 1 : 30)) { _ in
+                if let s = tab.statusText { Text(s).font(mono(9)).foregroundStyle(theme.muted).fixedSize() }
+            }
             if tab.opts.guest != nil { Text(tab.opts.machine ?? "shared").font(mono(9)).foregroundStyle(.secondary) }
             if hovering {
                 Button(action: close) {

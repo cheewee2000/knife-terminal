@@ -16,6 +16,7 @@ struct SessionDetailView: View {
     @AppStorage("showTerminal") private var showTerminal = false // the last pick sticks, every session
     @State private var verticalBar = false // the Duo cover screen's trailing bar is there
     @State private var showUsage = false
+    @AppStorage("chatZen") private var zen = false // chat shows only prompts, questions and each turn's final reply
     /// The option just tapped on a prompt card, and the screen it was tapped on: the card holds
     /// still until the Mac answers with a newer screen (seconds, over CloudKit), or 15 s pass.
     @State private var picked: (option: Int, stamp: Date, at: Date)?
@@ -52,6 +53,12 @@ struct SessionDetailView: View {
             Button { showTerminal.toggle() } label: {
                 Image(systemName: showTerminal ? "text.bubble" : "apple.terminal").font(.system(size: 13))
             }
+        }
+        if hasChat, !showTerminal {
+            Button { zen.toggle() } label: {
+                Image(systemName: zen ? "leaf.fill" : "leaf").font(.system(size: 13))
+            }
+            .accessibilityLabel(zen ? "zen on: only prompts, questions and final replies" : "zen off")
         }
         Button { showUsage = true } label: {
             Image(systemName: "gauge.with.needle").font(.system(size: 13))
@@ -159,7 +166,7 @@ struct SessionDetailView: View {
     // ─── Chat rendering of the Claude session (transcript from the Mac) ───
 
     private func chatView(_ tab: MirroredTab, _ msgs: [ChatMessage]) -> some View {
-        let shown = msgs + pending(tab, msgs, terminal: false).map {
+        let shown = (zen ? ChatTranscript.zen(msgs, working: tab.working) : msgs) + pending(tab, msgs, terminal: false).map {
             ChatMessage(id: "echo-\($0.sent.timeIntervalSince1970)", kind: .user, text: $0.text, detail: "sending")
         }
         return VStack(spacing: 0) {

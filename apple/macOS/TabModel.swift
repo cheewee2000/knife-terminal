@@ -19,15 +19,44 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
     @Published var emoji: String
     var opts: TabOptions // cmd/restoreCmd follow the tab when its agents change
     @Published var title: String
-    @Published var working = false
+    @Published var working = false {
+        didSet {
+            guard working != oldValue else { return }
+            workingSince = working ? Date() : nil
+            if !working { activity = nil; idleSince = Date() }
+        }
+    }
+    var idleSince: Date?       // when its last turn ended
+    var needsYou = false       // a permission prompt is up (its Notification), until the next hook event
+
+    /// The sidebar's word for the tab: "working 4m", "needs you", "done 2h" until looked at (then just "2h"), "limit".
+    var statusText: String? {
+        if limited { return "limit" }
+        if needsYou || askPending { return "needs you" }
+        if working { return "working" + (workingSince.map { " " + BoardPane.ago($0) } ?? "") }
+        return idleSince.map { (attention ? "done " : "") + BoardPane.ago($0) }
+    }
+
+    /// A copy of this Claude session in a tab of its own: the same context, a new session id.
+    var fork: TabOptions? {
+        guard agents == [.claude], opts.guest == nil, let sid = sessionId else { return nil }
+        return TabOptions(cwd: sessionCwd ?? currentCwd ?? opts.cwd, cmd: "claude --resume \(sid) --fork-session",
+                          title: opts.title, restoreCmd: "claude -c")
+    }
+    var workingSince: Date?    // when this turn began, for the board's elapsed time
+    var lastPrompt: String?    // what the turn was asked (UserPromptSubmit)
+    var activity: String?      // the tool it is running now (PreToolUse): "Bash · make mac"
     @Published var attention = false
     /// Looked at: "waiting for you" goes — on the Mac running it too, when this mirrors a session there.
     func seen() { attention = false; Collab.shared.seen(self) }
     /// The agent running here: its "<model> · <effort>" as of the latest turn, and whether it is
     /// Codex. nil in a plain shell. Kept by the footer's model button while the tab is active.
     @Published var agent: (label: String?, codex: Bool)?
-    var limited = false        // the turn ended on a usage limit (StopFailure rate_limit)
+    var limited = false {      // the turn ended on a usage limit (StopFailure rate_limit)
+        didSet { if limited { armResume() } else { disarmResume() } }
+    }
     var sessionId: String?     // claude's session, from its hooks — restore resumes exactly this one
+    var sessionCwd: String?    // where that session started (SessionStart) — its worktree, under `claude --worktree`; resume runs there
     var transcriptPath: String? // the agent's live transcript, from its hooks — the chat view reads exactly this one
     var lastReply: String?     // claude's last message at Stop, for the push
     @Published var agents: [Agent] = [] // what this tab runs: one CLI, a debate's list, or none (plain shell)
@@ -263,6 +292,39 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.view.send(txt: "\u{13}") }
     }
     private var agentFreeAt = Date.distantPast
+
+    // ─── Resume at reset: a turn that ended on the usage limit picks up by itself once the limit
+    // lifts — "continue" typed a minute after the time Claude Code's limit line names ("… resets
+    // 11pm (America/New_York)"). A key in the tab or a new turn clears `limited` and calls it off;
+    // the footer's `limit:` button turns the whole thing off. Wall-clock deadline: a Mac asleep at
+    // the reset resumes when it wakes.
+    // ponytail: the timer lives in memory — quit Knife before the reset and the tab waits for you.
+    private var resumeTimer: DispatchWorkItem?
+    @Published var resumeAt: Date? // when "continue" goes in; the footer shows it
+    static var resumeAtReset: Bool { UserDefaults.standard.object(forKey: "resumeAtReset") as? Bool ?? true }
+
+    private func armResume() {
+        disarmResume()
+        guard opts.guest == nil, Self.resumeAtReset else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2)) // the limit line lands in the transcript about when the hook fires
+            let src = TranscriptReader.source(for: self, cwd: currentCwd ?? opts.cwd)
+            let last = await Task.detached { TranscriptReader.chat(src)?.msgs.last { $0.kind == .assistant }?.text }.value
+            guard limited, resumeTimer == nil, let reset = last.flatMap({ UsageLimit.resetDate(in: $0) }) else { return }
+            let at = reset.addingTimeInterval(60)
+            let w = DispatchWorkItem { [weak self] in
+                guard let self, self.limited, Self.resumeAtReset else { return }
+                self.resumeTimer = nil; self.resumeAt = nil
+                if ScreenPrompt.parse(self.view.plainScreen()) == nil { self.view.typeLine("continue") }
+            }
+            resumeTimer = w; resumeAt = at
+            DispatchQueue.main.asyncAfter(wallDeadline: .now() + max(0, at.timeIntervalSinceNow), execute: w)
+        }
+    }
+    private func disarmResume() {
+        resumeTimer?.cancel(); resumeTimer = nil
+        if resumeAt != nil { resumeAt = nil }
+    }
 
     // ─── Question auto-continue: an AskUserQuestion nobody touches for `questionTimeout` seconds
     // (default 300; `defaults write com.cwandt.knifeterminal questionTimeout -float 0` turns it off)

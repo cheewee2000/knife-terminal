@@ -93,6 +93,9 @@ struct RootView: View {
             }
         }
         .task { await store.startup() }
+        .onOpenURL { url in // the widget: knife://tab/<record name> opens the tab that is waiting
+            if url.scheme == "knife", url.host == "tab" { store.openRequest = url.lastPathComponent }
+        }
         // Pushes are best-effort (iOS throttles silent ones and drops them in Low Power Mode),
         // so while the app is on screen it also asks: a fetch with a change token is one small request.
         .task(id: phase) {

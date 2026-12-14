@@ -370,7 +370,10 @@ final class AppModel: ObservableObject {
             if type == "SessionEnd" { tab.transcriptPath = nil }
             else if let p = hook["transcript_path"] as? String, !p.isEmpty { tab.transcriptPath = p }
         }
-        if type == "SessionStart" { return nil } // hooked only to learn the new transcript (/clear, resume)
+        if type == "SessionStart" { // hooked only to learn the new transcript (/clear, resume) and where the session lives
+            if let c = hook["cwd"] as? String, !c.isEmpty { tabById[id]?.sessionCwd = c }
+            return nil
+        }
         if let tab = tabById[id], tab.agents == [.claude],   // only while claude is what the tab runs
            let sid = hook["session_id"] as? String, sid.isSessionId {
             tab.sessionId = sid
@@ -439,6 +442,7 @@ final class AppModel: ObservableObject {
     /// only chimes when no sub-agents are live, after a short quiet window.
     private func attention(id: Int, type: String, hook: [String: Any] = [:]) {
         let tab = tabById[id]
+        tab?.needsYou = type == "permission_prompt" || type == "elicitation_dialog"
         if type == "StopFailure" { tab?.limited = hook["error"] as? String == "rate_limit" }
         else if type != "idle_prompt" { tab?.limited = false }   // the idle nag after it is no new turn
         if Self.workingEvents.contains(type) {
@@ -446,8 +450,13 @@ final class AppModel: ObservableObject {
             switch type {
             case "UserPromptSubmit":
                 agents[id] = 0; mainDone.remove(id) // fresh turn: recover from drift
+                if let p = hook["prompt"] as? String, !p.isEmpty { tab?.lastPrompt = p }
+                tab?.activity = nil
             case "PreToolUse", "PostToolUse":
                 mainDone.remove(id) // main loop active again (e.g. re-invoked after a task)
+                if type == "PreToolUse", let n = hook["tool_name"] as? String {
+                    tab?.activity = ChatTranscript.toolLabel(n, hook["tool_input"] as? [String: Any])
+                }
             case "SubagentStart":
                 agents[id] = (agents[id] ?? 0) + 1
             case "SubagentStop":
@@ -474,7 +483,7 @@ final class AppModel: ObservableObject {
         if let tab, tab.working { tab.working = false; tabStateChanged(tab) }
         if type == "SessionEnd" { agents.removeValue(forKey: id); mainDone.remove(id); return }
         if let tab { markAttention(tab, fromBell: false) }
-        chime()
+        chime(needsYou: tab?.needsYou == true)
         // StopFailure: an API error ended the turn instead of a Stop (rate_limit, overloaded, …)
         let failure = (hook["error"] as? String).map { $0 == "rate_limit" ? "hit the usage limit" : "stopped on an API error (\($0))" }
         publishAlert(id: id, type: type, detail: type == "StopFailure" ? failure : hook["message"] as? String)
@@ -514,8 +523,9 @@ final class AppModel: ObservableObject {
         if !HooksInstaller.installed() { chime() }
     }
 
-    func chime() {
-        NSSound(contentsOfFile: "/System/Library/Sounds/Glass.aiff", byReference: true)?.play()
+    /// Glass when a turn is done, Ping when the agent is waiting on an answer from you.
+    func chime(needsYou: Bool = false) {
+        NSSound(contentsOfFile: "/System/Library/Sounds/\(needsYou ? "Ping" : "Glass").aiff", byReference: true)?.play()
     }
 
     /// The push says what the tab wants: the Notification's text ("Claude needs your permission to
@@ -580,7 +590,10 @@ final class AppModel: ObservableObject {
                 let live = t.currentCwd
                 let missing = (live == nil || live == NSHomeDirectory())
                     && (t.opts.cwd.map { !FileManager.default.fileExists(atPath: $0) } ?? false)
-                return SavedTab(title: t.title, cwd: missing ? t.opts.cwd : live, cmd: (t.agents == [.claude] ? t.sessionId.map { "claude --resume \($0)" } : nil) ?? t.opts.restoreCmd, // claude's own session only while claude is what the tab runs
+                let resume = t.agents == [.claude] ? t.sessionId.map { "claude --resume \($0)" } : nil // claude's own session only while claude is what the tab runs
+                // a session resumes only from the folder it started in — under `claude --worktree` that is the worktree, not the shell's folder
+                let home = resume == nil ? nil : t.sessionCwd.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
+                return SavedTab(title: t.title, cwd: missing ? t.opts.cwd : home ?? live, cmd: resume ?? t.opts.restoreCmd,
                          active: t.id == wc.activeId)
             }
             return SavedWindow(bounds: .init(x: b.origin.x, y: b.origin.y, width: b.width, height: b.height), tabs: tabs)

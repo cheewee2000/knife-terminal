@@ -13,6 +13,7 @@ public struct BoardTask: Codable, Identifiable, Equatable, Sendable {
     public var state: State
     public var result: String?   // the agent's last words when its turn ended
     public var doneAt: Date?
+    public var session: String?  // set on a card that is a session's last turn rather than a task from the board
 
     public init(text: String, project: String) {
         id = UUID().uuidString
@@ -40,5 +41,14 @@ public extension Array where Element == BoardTask {
             any = true
         }
         return any
+    }
+
+    /// A session's turn ended outside any task: it stays in done as one card per session — what was
+    /// asked, what came back — replaced by that session's next turn.
+    mutating func record(session: String, text: String, project: String, result: String?, at date: Date = Date()) {
+        removeAll { $0.session == session && $0.state == .done }
+        var t = BoardTask(text: text, project: project)
+        t.session = session; t.state = .done; t.result = result; t.doneAt = date
+        append(t)
     }
 }

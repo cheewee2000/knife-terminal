@@ -21,6 +21,8 @@ public struct ChatMessage: Codable, Sendable, Identifiable, Equatable {
     public var ask: [AskQuestion]?
     /// The picks once answered, question → label(s); empty = dismissed; nil = still waiting.
     public var answers: [String: String]?
+    /// Agent messages: seconds since the turn's prompt. The turn's last one is how long it worked.
+    public var secs: Int?
 
     public init(id: String, kind: Kind, text: String, detail: String? = nil, model: String? = nil,
                 ask: [AskQuestion]? = nil) {
@@ -69,6 +71,29 @@ public enum ChatTranscript {
         return try? JSONDecoder().decode([ChatMessage].self, from: data)
     }
 
+    /// Zen: only what was said to you. Each turn keeps its questions (with the reply that led
+    /// up to them) and its final reply; tool calls and the replies along the way go. A turn
+    /// still running shows no reply yet. A prompt typed mid-turn that Claude took in ends a
+    /// turn like any other, so the reply before it stays; one still queued does not.
+    public static func zen(_ msgs: [ChatMessage], working: Bool) -> [ChatMessage] {
+        var out: [ChatMessage] = []
+        var last: ChatMessage? // the turn's latest reply: kept once the turn is over
+        for m in msgs {
+            switch m.kind {
+            case .tool: continue
+            case .assistant where m.ask == nil: last = m
+            case .assistant:
+                if let l = last { out.append(l); last = nil }
+                out.append(m)
+            case .user:
+                if m.detail == nil, let l = last { out.append(l); last = nil }
+                out.append(m)
+            }
+        }
+        if !working, let l = last { out.append(l) }
+        return out
+    }
+
     /// Parse Claude Code transcript lines (one JSON object per line) into chat
     /// messages. Unknown shapes are skipped, never fatal.
     ///
@@ -95,6 +120,7 @@ public enum ChatTranscript {
         private var out: [ChatMessage] = []
         private var queue: [(id: String, text: String)] = [] // FIFO, task notifications included so dequeue stays aligned
         private var turnModel: String? // Codex: from the latest turn_context
+        private var turnAt: Date? // when the turn now running was asked
         private var askAt: [String: Int] = [:] // question's tool_use id (Codex: its title) → its message, for the answer
 
         public init(codex: Bool) { self.codex = codex }
@@ -116,6 +142,7 @@ public enum ChatTranscript {
         if obj["isMeta"] as? Bool == true { return }
         if obj["isSidechain"] as? Bool == true { return }
         let uuid = obj["uuid"] as? String ?? UUID().uuidString
+        let at = (obj["timestamp"] as? String).flatMap { try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse($0) }
         if type == "queue-operation" {
             let content = obj["content"] as? String
             switch obj["operation"] as? String {
@@ -129,7 +156,7 @@ public enum ChatTranscript {
         if type == "attachment", let a = obj["attachment"] as? [String: Any],
            a["type"] as? String == "queued_command",
            (a["origin"] as? [String: Any])?["kind"] as? String ?? "human" == "human" {
-            if let t = userText(a["prompt"]) { out.append(ChatMessage(id: uuid, kind: .user, text: t)) }
+            if let t = userText(a["prompt"]) { out.append(ChatMessage(id: uuid, kind: .user, text: t)); turnAt = at }
             return
         }
         guard let message = obj["message"] as? [String: Any] else { return }
@@ -137,6 +164,7 @@ public enum ChatTranscript {
         switch type {
         case "user":
             if let text = userText(message["content"]) {
+                turnAt = at
                 out.append(ChatMessage(id: uuid, kind: .user, text: text, model: ChatTranscript.switched(text, from: out.last { $0.model != nil }?.model)))
             }
             // a question's result: {"answers": {question: label}}; an error result = dismissed
@@ -150,6 +178,10 @@ public enum ChatTranscript {
         case "assistant":
             guard let blocks = message["content"] as? [[String: Any]] else { return }
             let model = modelLabel(message["model"] as? String, obj["effort"] as? String)
+            let from = out.count
+            defer { // ponytail: Claude Code only; Codex turns carry no duration until feedCodex reads its timestamps
+                if let at, let turnAt { for k in from..<out.count { out[k].secs = Int(at.timeIntervalSince(turnAt)) } }
+            }
             for (i, block) in blocks.enumerated() {
                 let id = "\(uuid)-\(i)"
                 switch block["type"] as? String {
@@ -303,7 +335,8 @@ public enum ChatTranscript {
         return d.count > 1500 ? String(d.prefix(1500)) + "…" : d
     }
 
-    private static func toolLabel(_ name: String, _ input: [String: Any]?) -> String {
+    /// A tool call on one line: "Bash · make mac". The chat view's folded row, the board's "what it is doing".
+    public static func toolLabel(_ name: String, _ input: [String: Any]?) -> String {
         let detail = detailKeys
             .compactMap { input?[$0] as? String }
             .first { !$0.isEmpty }?

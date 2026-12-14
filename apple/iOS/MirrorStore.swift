@@ -1,3 +1,4 @@
+import WidgetKit
 import SwiftUI
 import CloudKit
 import KnifeKit
@@ -184,6 +185,7 @@ final class MirrorStore: ObservableObject {
         for name in delta.deletedProjectRecordNames { projectLists.removeValue(forKey: name) }
         pendingOpens = pendingOpens.filter { path in !tabs.contains { $0.cwd == path } }
         saveCache()
+        if WidgetSnapshot(tabs: tabs).save() { WidgetCenter.shared.reloadAllTimelines() } // the Home / Lock Screen widget
         step = "badge"
         let badge = tabs.filter { $0.attention }.count
         try? await UNUserNotificationCenter.current().setBadgeCount(badge)

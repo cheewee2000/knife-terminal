@@ -18,4 +18,15 @@ final class BoardTaskTests: XCTestCase {
         XCTAssertEqual(tasks.next().map(\.text), ["b"])
         XCTAssertFalse(tasks.finish(project: "/p", result: nil))   // nothing running there now
     }
+
+    // a session's finished turns keep one done card: the latest
+    func testSessionKeepsOneDoneCard() {
+        var tasks = [BoardTask(text: "task", project: "/p")]
+        tasks.record(session: "s1", text: "first", project: "/p", result: "a")
+        tasks.record(session: "s2", text: "other", project: "/q", result: "b")
+        tasks.record(session: "s1", text: "second", project: "/p", result: "c")
+        XCTAssertEqual(tasks.map(\.text), ["task", "other", "second"])
+        XCTAssertEqual(tasks.last?.state, .done)
+        XCTAssertEqual(tasks.last?.result, "c")
+    }
 }

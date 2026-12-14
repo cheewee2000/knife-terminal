@@ -1,6 +1,6 @@
 # Knife Terminal
 
-`CWT_STE3XM1_2607` · accent `#B1A57E` · v1.4.5
+`CWT_STE3XM1_2607` · accent `#B1A57E` · v1.4.56
 
 CW&T's own terminal. Native Swift — SwiftUI + [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) on macOS, with an iOS companion app that mirrors the Mac's live sessions over CloudKit. (The original Electron app lives in `legacy/electron/`.)
 
@@ -16,6 +16,17 @@ Needs Xcode signed into the CW&T Studio developer account (team `L6DVQR8JB9`) �
 - Left sidebar: tabs, then recent Claude Code projects (from `~/.claude.json`) — click one to open a tab in that folder running `claude`. Right-click a project for Open Folder in Finder / Open Repo Page (web URL from the git remote).
 - Footer: `terminal | chat` view switch · panels (sidebar, git) · find · context (global, tab) · setup (theme, alerts, set default). Tooltips carry the shortcuts.
 - **Chat view** (`chat` in the footer, ⌘⌥C): the active tab's Claude Code or Codex session rendered as chat, read from its transcript (each tab's own, reported by its hooks; the whole session, parsed incrementally). Replies are rich text (headings, lists, fenced code, tables, quotes) colored from the terminal theme; a run of tool calls folds to one dim line (`4 tools · Bash ×3, Read`), click to open, click a call for its full input. The working… line shows the tool in progress. Claude's multiple-choice questions and permission prompts (any numbered menu) are cards with buttons that answer in the tab; Codex's `request_user_input` shows as the same card. The composer types into the tab (a sent prompt shows at once, greyed; mid-turn prompts show tagged `queued`); the usage bars from the statusline are drawn natively above it, with the latest turn's `model · effort` — click it to switch (`/model`, `/effort`). URLs and file paths in replies are clickable like in the terminal. ⌘F finds across the session (⌘G / ⌘⇧G step). No transcript → terminal.
+- **Zen** (`zen` in the footer while chat is up; the leaf on the phone): the chat shows only your prompts, Claude's questions and each turn's final reply — tool calls and the replies along the way are hidden, and a running turn shows just `working…`. Permission prompts always show; opening find (⌘F) shows everything again.
+- **Prompt recall**: ↑ in an empty chat composer brings back the session's earlier prompts, ↓ steps forward (past the newest: empty). Edit one and it is a normal draft.
+- **Cite** (`cite` beside the composer, ⌘'): select text in a reply, then cite — it lands in the composer as a `>` quote to answer under.
+- **Board** (`board` in the footer, ⌘⌥K): to do · working · needs you · done. Tasks belong to a project and are typed into its agent session (or a new Claude tab); every other session is a card too. A working card pulses and says what the turn was asked, the tool running now (`Bash · make mac`) and how long it has run. A menu up in a session is a card in needs you, answered from the board. A finished turn stays in done — what was asked, the last paragraph of the reply, how long ago, `new` until you have looked — one card per session, replaced by that session's next turn; `clear` empties the column.
+- **Tab status**: each sidebar row says where its session is and counts the time: `working 4m`, `needs you`, `done 2h` until you look (then just `2h`), `limit`. A finished turn chimes Glass; a permission prompt waiting on you chimes Ping.
+- **Turn minimap**: a rail beside the chat with one mark per prompt. Hover shows the prompt and how its turn ended; click scrolls there.
+- **Turn duration**: a finished turn ends with `worked for 4m 12s` (turns of 10 s or more, Claude Code only), and the working… line counts up.
+- **Fork** (`fork` beside the composer, or right-click a tab → Fork Session to a New Tab): a copy of the Claude session in a new tab (`claude --resume <id> --fork-session`), for a side question while the original keeps working.
+- **Stash** (⌘S in the chat composer): sets the draft aside; ⌘S in an empty composer brings the newest one back. **⌘⏎** sends and jumps to the next tab waiting on you.
+- **Worktree tabs**: right-click a project → Open Claude in a Worktree runs `claude --worktree`, so a second agent works the same repo on its own branch and folder. Session restore reopens it in that worktree (the folder its session started in, from the SessionStart hook).
+- **Resume at reset** (`limit: resume` in the footer; click for `limit: wait`): a tab stopped by the usage limit gets `continue` typed a minute after the reset time in Claude Code's limit line; the footer shows `resumes 11:01 PM` meanwhile. Any key in the tab calls it off. The timer is in memory: quit Knife before the reset and the tab waits for you.
 - **Git panel** (`git` in the footer, ⌘⌥B): the active tab's repo — branch and ahead/behind, changed files, last commit, open pull requests with their checks (✓ ✗ …), open issues. Click a PR or issue to open it; `agent` beside an issue opens a new tab running claude on it. Uses `git` and `gh`'s own login; refreshes on tab switch and every 60 s.
 - ⌘K searches projects; Enter opens the first match. Theme toggle (auto/light/dark) in the footer.
 - **User styles**: `user: taylor|cw` in the footer switches style profiles (first run guesses from the macOS account name). `cw` is the house style untouched; `taylor` hides emoticons in the chrome, never renders bold (UI labels stay regular Space Mono; SGR bold is stripped from the pty stream), runs the terminal 1pt smaller (12), and bans grey-on-black — dark-theme palette greys and grey 256/truecolor foregrounds are lifted to full-contrast white, secondary UI labels (sidebar, footer, chat, git panel) to primary; the one loud color is `#00FF00`, reserved for the active shell in the sidebar; SGR dim passes through so ghost text (suggested commands) still reads as secondary. Profiles live in `KnifeKit/UserStyle.swift`; add vetoes there as taste accumulates. The terminal pane sits 6px off the sidebar separator for everyone.
@@ -32,6 +43,7 @@ Needs Xcode signed into the CW&T Studio developer account (team `L6DVQR8JB9`) �
 - Push notification when Claude Code is waiting for you in any tab; app badge counts waiting tabs.
 - Closed projects are listed below live sessions — tap one and the Mac opens it in a new tab (running `claude`), which mirrors back to the phone within seconds.
 - Latency: silent CloudKit pushes when available, 10 s polling as fallback.
+- **Widget** (Home Screen small / medium, Lock Screen rectangular / circular / inline): which tabs are waiting (solid square) or working (hollow), plus the usage bars; a tap opens the waiting tab. The app writes a snapshot to the app group `group.com.cwandt.knifeterminal` after each sync and reloads the widget; in the background that rides on the silent pushes, which iOS throttles — the time in the corner is how old the picture is.
 
 ## Collaborative mode: invite someone into a session
 - Right-click a tab (or Shell → Invite to Session…) → the system Add People sheet (Messages, Mail, copy link). Invitees need Knife Terminal and an Apple ID; they get read/write, i.e. they can type.
@@ -50,11 +62,11 @@ Needs Xcode signed into the CW&T Studio developer account (team `L6DVQR8JB9`) �
 - No CloudKit schema change: a request is an `Open` record with a `job:` prefix, the manifest is one `Projects` record per machine (`projects-<host>`), jobs are ordinary `Tab` records. There is one executor, so there is no job claiming; if a second Mac ever runs jobs, iCloud is the wrong coordination layer (eventually consistent) — claiming needs an atomic write, e.g. a small HTTP endpoint on the executor.
 
 ## Shortcuts
-- ⌘T new tab · ⌘W close tab (or mini) · ⌘1–9 jump to tab · ⌘⇧[ / ⌘⇧] prev/next tab · ⌘B hide/show sidebar · ⌘⌥B git panel · ⌘⌥C chat view · ⌘K search projects · ⌘F find (chat: ⌘G / ⌘⇧G next/prev) · ⌘N mini popout terminal (plain shell, no tabs/projects)
+- ⌘T new tab · ⌘W close tab (or mini) · ⌘1–9 jump to tab · ⌘⇧[ / ⌘⇧] prev/next tab · ⌘B hide/show sidebar · ⌘⌥B git panel · ⌘⌥C chat view · ⌘K search projects · ⌘F find (chat: ⌘G / ⌘⇧G next/prev) · ⌘' cite selection (chat) · ⌘S stash draft (chat) · ⌘⏎ send and go to the next waiting tab (chat) · ⌘N mini popout terminal (plain shell, no tabs/projects)
 
 ## Layout
 - `apple/project.yml` — XcodeGen spec (the `.xcodeproj` is generated, not committed)
-- `apple/macOS/` — the Mac app · `apple/iOS/` — the iPhone app
+- `apple/macOS/` — the Mac app · `apple/iOS/` — the iPhone app · `apple/Widget/` — its widget extension
 - `apple/KnifeKit/` — shared package: CloudKit sync, transcript → chat (ChatTranscript, ChatMarkdown), usage bars, emoji picker, CW&T terminal palettes
 - `legacy/electron/` — the previous Electron + xterm.js + node-pty app
 

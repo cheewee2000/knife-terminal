@@ -82,9 +82,17 @@ final class Board: ObservableObject {
         for p in Set(tasks.filter { $0.state == .started }.map(\.project)) where session(for: p) === tab {
             if tasks.finish(project: p, result: AppModel.gist(tab.lastReply)) { any = true }
         }
-        if any { taskTurn.insert(tab.id); save() } else { taskTurn.remove(tab.id) }
-        pump()
+        if any { taskTurn.insert(tab.id) } else {
+            taskTurn.remove(tab.id)
+            let asked = (tab.lastPrompt ?? tab.title).trimmingCharacters(in: .whitespacesAndNewlines)
+            tasks.record(session: Self.key(tab), text: asked.count > 300 ? String(asked.prefix(299)) + "…" : asked,
+                         project: tab.sessionCwd ?? tab.opts.cwd ?? tab.currentCwd ?? "", result: AppModel.gist(tab.lastReply))
+        }
+        save(); pump()
     }
+
+    /// What a session's done card is filed under: the agent's session, so a restored tab finds its card again.
+    static func key(_ tab: TabModel) -> String { tab.sessionId ?? tab.transcriptPath ?? "tab-\(tab.id)" }
 
     // ─── What the board shows ───
 
@@ -101,22 +109,30 @@ final class Board: ObservableObject {
     func look() -> Columns {
         pump()
         var c = Columns(), shown = Set<Int>()
+        let tabs = AppModel.shared.windows.flatMap(\.tabs)
+        let prompts = Dictionary(tabs.compactMap { t in ScreenPrompt.parse(t.view.plainScreen()).map { (t.id, $0) } }) { a, _ in a }
+        let bySession = Dictionary(tabs.map { (Self.key($0), $0) }) { a, _ in a }
         for t in tasks {
             switch t.state {
             case .todo, .queued: c.todo.append(Card(id: t.id, task: t))
-            case .done: c.done.insert(Card(id: t.id, task: t), at: 0) // newest first
+            case .done:
+                let tab = t.session.flatMap { bySession[$0] }
+                if let tab, tab.working || prompts[tab.id] != nil { continue } // at it again: its card is in working / needs you
+                c.done.insert(Card(id: t.id, task: t, tab: tab), at: 0) // newest first
             case .started:
                 let tab = session(for: t.project)
                 if let tab { shown.insert(tab.id) }
-                let p = tab.flatMap { ScreenPrompt.parse($0.view.plainScreen()) }
+                let p = tab.flatMap { prompts[$0.id] }
                 if p != nil { c.needs.append(Card(id: t.id, task: t, tab: tab, prompt: p)) }
                 else { c.working.append(Card(id: t.id, task: t, tab: tab)) }
             }
         }
-        for tab in AppModel.shared.windows.flatMap(\.tabs) where !shown.contains(tab.id) {
-            if let p = ScreenPrompt.parse(tab.view.plainScreen()) { c.needs.append(Card(id: "tab-\(tab.id)", tab: tab, prompt: p)) }
+        let kept = Set(tasks.compactMap { $0.state == .done ? $0.session : nil })
+        for tab in tabs where !shown.contains(tab.id) {
+            if let p = prompts[tab.id] { c.needs.append(Card(id: "tab-\(tab.id)", tab: tab, prompt: p)) }
             else if tab.working { c.working.append(Card(id: "tab-\(tab.id)", tab: tab)) }
-            else if tab.attention, !taskTurn.contains(tab.id) { c.done.insert(Card(id: "tab-\(tab.id)", tab: tab), at: 0) }
+            // a session of another Mac has no kept card: it shows while unread, as before
+            else if tab.attention, !taskTurn.contains(tab.id), !kept.contains(Self.key(tab)) { c.done.insert(Card(id: "tab-\(tab.id)", tab: tab), at: 0) }
         }
         return c
     }
@@ -215,17 +231,27 @@ struct BoardPane: View {
     }
 
     private func card(_ c: Board.Card) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let working = c.prompt == nil && (c.task?.state == .started || (c.task == nil && c.tab?.working == true))
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(c.task.map { ($0.project as NSString).lastPathComponent } ?? c.tab?.title ?? "")
                     .font(mono(9)).foregroundStyle(theme.muted).lineLimit(1)
                 Spacer(minLength: 0)
                 if c.task?.state == .queued { Text("starts when its session is free").font(mono(9)).foregroundStyle(theme.faint) }
                 if let m = c.tab?.opts.machine { Text(m).font(mono(9)).foregroundStyle(theme.faint) }
+                if c.task?.state == .done, c.tab?.attention == true { Text("new").font(mono(9)) }
+                if let d = c.task?.doneAt { Text(Self.ago(d)).font(mono(9)).foregroundStyle(theme.faint) }
             }
             if let t = c.task { Text(t.text).font(mono(11)).fixedSize(horizontal: false, vertical: true) }
+            else if working, let p = c.tab?.lastPrompt { Text(p).font(mono(11)).lineLimit(4) } // what it was asked
             if let p = c.prompt, let tab = c.tab {
                 decision(p, tab, c.id)
+            } else if working {
+                HStack(spacing: 6) {
+                    PulseDot(color: Color(red: 0xB1 / 255.0, green: 0xA5 / 255.0, blue: 0x7E / 255.0), size: 6)
+                    Text([c.tab?.activity ?? "thinking", c.tab?.workingSince.map(Self.ago)].compactMap { $0 }.joined(separator: " · "))
+                        .font(mono(10)).foregroundStyle(theme.muted).lineLimit(1)
+                }
             } else if let r = c.task?.result ?? (c.task == nil ? c.tab.map({ AppModel.gist($0.lastReply) }) : nil), !r.isEmpty {
                 Text(r).font(mono(10)).foregroundStyle(theme.muted).lineLimit(4)
             }
@@ -249,6 +275,12 @@ struct BoardPane: View {
         .background(paper)
         .overlay(Rectangle().stroke(Color.primary.opacity(c.prompt != nil ? 0.9 : 0.35), lineWidth: 1))
         .draggable(c.id)
+    }
+
+    /// "40s", "12m", "3h", "2d": how long a turn has run, or how long ago it ended.
+    static func ago(_ d: Date) -> String {
+        let s = max(0, Int(Date().timeIntervalSince(d)))
+        return s < 60 ? "\(s)s" : s < 3600 ? "\(s / 60)m" : s < 86400 ? "\(s / 3600)h" : "\(s / 86400)d"
     }
 
     /// The menu up in the card's session — a question, a permission prompt — answered from here.
