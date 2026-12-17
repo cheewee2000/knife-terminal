@@ -17,8 +17,9 @@ public struct TermRun: Codable, Sendable, Equatable {
 
 public struct StyledScreen: Codable, Sendable {
     public var lines: [[TermRun]]
+    public var cursor: [Int]? // column, row; nil when it is hidden (or the host is older than 1.4.60)
 
-    public init(lines: [[TermRun]]) { self.lines = lines }
+    public init(lines: [[TermRun]], cursor: [Int]? = nil) { self.lines = lines; self.cursor = cursor }
 
     public static let styleBold = 1
     public static let styleDim = 2
@@ -64,6 +65,8 @@ public extension StyledScreen {
     /// The screen as terminal bytes, for redrawing it in a real terminal view (a guest's tab in
     /// collaborative mode): home, each line cleared and rewritten with its SGR attributes, the
     /// rest of the screen cleared. Autowrap is off so lines wider than the viewer clip, not wrap.
+    /// The cursor goes where the host has it, counted up from the last line: a viewer with fewer
+    /// rows has scrolled by then. No cursor known → none shown, rather than one after the last line.
     func ansi() -> String {
         var out = "\u{1b}[?7l\u{1b}[H"
         for (i, line) in lines.enumerated() {
@@ -84,7 +87,12 @@ public extension StyledScreen {
             }
             out += "\u{1b}[0m"
         }
-        return out + "\u{1b}[0m\u{1b}[J"
+        out += "\u{1b}[0m\u{1b}[J"
+        guard let c = cursor, c.count == 2 else { return out + "\u{1b}[?25l" }
+        let last = max(lines.count - 1, 0)
+        if c[1] > last { out += String(repeating: "\r\n", count: min(c[1] - last, 500)) } // blank rows under the text are not sent
+        else if c[1] < last { out += "\u{1b}[\(last - c[1])A" }
+        return out + "\u{1b}[\(c[0] + 1)G\u{1b}[?25h"
     }
 
     private static func sgrColor(_ code: Int, base: Int) -> String {

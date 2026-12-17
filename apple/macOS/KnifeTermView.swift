@@ -438,8 +438,15 @@ final class KnifeTermView: LocalProcessTerminalView {
             lines.append(runs)
         }
         while let l = lines.last, l.isEmpty { lines.removeLast() }
-        return StyledScreen(lines: lines).encoded()
+        let at = t.getCursorLocation() // counted on the live screen, so it means nothing while scrolled back
+        return StyledScreen(lines: lines, cursor: cursorShown && !scrolledBack ? [at.x, at.y] : nil).encoded()
     }
+
+    // SwiftTerm keeps this to itself.
+    // ponytail: a terminal reset shows the cursor without calling showCursor; right again at the next hide/show
+    private var cursorShown = true
+    override func showCursor(source: Terminal) { cursorShown = true; super.showCursor(source: source) }
+    override func hideCursor(source: Terminal) { cursorShown = false; super.hideCursor(source: source) }
 
     private static func colorCode(_ c: Attribute.Color) -> Int? {
         switch c {
