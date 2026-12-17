@@ -85,6 +85,9 @@ struct ContentView: View {
                     } else {
                         TerminalPane(controller: controller)
                             .padding(.leading, 6) // keep TUI list bullets off the separator line
+                            .overlay(alignment: .bottomLeading) {
+                                if let tab = controller.activeTab, tab.opts.guest != nil { RemoteNote(tab: tab, paper: bg) }
+                            }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -100,6 +103,19 @@ struct ContentView: View {
     }
 
     private var bg: Color { Color(nsColor: theme.nsColor(theme.current.background)) }
+}
+
+/// Typing into another Mac's session shows here at once; its own screen takes seconds to come back with it.
+private struct RemoteNote: View {
+    @ObservedObject var tab: TabModel
+    let paper: Color
+    var body: some View {
+        if let n = tab.remoteNote {
+            Text(n).font(mono(11)).lineLimit(2).padding(.horizontal, 10).padding(.vertical, 6)
+                .background(paper).overlay(Rectangle().stroke(Color.primary.opacity(0.35), lineWidth: 1))
+                .padding(8).allowsHitTesting(false)
+        }
+    }
 }
 
 // ─── Terminal host: shows the active tab's NSView ───

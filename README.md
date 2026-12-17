@@ -1,6 +1,6 @@
 # Knife Terminal
 
-`CWT_STE3XM1_2607` · accent `#B1A57E` · v1.4.58
+`CWT_STE3XM1_2607` · accent `#B1A57E` · v1.4.59
 
 CW&T's own terminal. Native Swift — SwiftUI + [SwiftTerm](https://github.com/migueldeicaza/SwiftTerm) on macOS, with an iOS companion app that mirrors the Mac's live sessions over CloudKit. (The original Electron app lives in `legacy/electron/`.)
 
@@ -43,6 +43,7 @@ Needs Xcode signed into the CW&T Studio developer account (team `L6DVQR8JB9`) �
 - Push notification when Claude Code is waiting for you in any tab; app badge counts waiting tabs.
 - Closed projects are listed below live sessions — tap one and the Mac opens it in a new tab (running `claude`), which mirrors back to the phone within seconds.
 - Latency: silent CloudKit pushes when available, 10 s polling as fallback.
+- Typing into another Mac's session: what you type shows at once in a strip at the bottom of the tab (`ls -la⏎  · sent to mini`) until that Mac's screen comes back with it. Offline, it is kept and retried for 10 minutes. While typing goes between Macs both look for changes every second instead of every 5.
 - Rows first: the session list fetches each tab's row only (title, status); the screen and chat are fetched for the session you have open, whole, so a row and its screen change together.
 - Earlier messages: a chat longer than 50 messages has `earlier messages` at its top; tapping it asks the Mac for 100 more (the Mac publishes the longer stretch for 15 minutes, the phone keeps what it was sent while the session stays open).
 - Sending: what you type is written to disk until iCloud takes it, so a relaunch still sends it (an input that waited over 10 minutes is dropped: it would be typed into a terminal that has moved on). A retry carries the same timestamp and the Mac types a (tab, timestamp, text) once.

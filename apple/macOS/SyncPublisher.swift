@@ -208,6 +208,22 @@ final class SyncPublisher {
         Task { await consumeInputs() }
     }
 
+    /// Typing is going between Macs: look every second for a while, not every 5 (silent pushes
+    /// are held back for minutes at a time, and hardly reach the mini at all).
+    func hurry() {
+        hurryUntil = Date().addingTimeInterval(20)
+        guard !hurrying else { return }
+        hurrying = true
+        Task {
+            while enabled, hurryUntil > Date() {
+                await consumeInputs()
+                try? await Task.sleep(for: .seconds(1))
+            }
+            hurrying = false
+        }
+    }
+    private var hurryUntil = Date.distantPast, hurrying = false
+
     private var consuming = false
     func consumeInputs() async {
         guard !consuming else { return } // poll + push overlap; one fetch at a time
@@ -321,7 +337,7 @@ final class SyncPublisher {
         }
         try? await cloud.deleteRecords(consumed)
         // phone typed → screen will change; make sure it mirrors back fast
-        for input in delta.inputs where AppModel.shared.tab(input.tabId) != nil { markDirty(input.tabId, urgent: true) }
+        for input in delta.inputs where AppModel.shared.tab(input.tabId) != nil { markDirty(input.tabId, urgent: true); hurry() }
         return delta.more
     }
 }

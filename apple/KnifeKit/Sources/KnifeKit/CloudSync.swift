@@ -853,6 +853,7 @@ public final class CloudSync: @unchecked Sendable {
     private func runModify(db: CKDatabase, save: [CKRecord]?, delete: [CKRecord.ID]?) async throws {
         let op = CKModifyRecordsOperation(recordsToSave: save, recordIDsToDelete: delete)
         op.savePolicy = .allKeys // single writer per record: last write wins
+        op.configuration.timeoutIntervalForResource = 60 // the default is 7 days: one lost save held everything queued behind it
         var recordError: Error?
         op.perRecordSaveBlock = { _, result in
             // in an atomic batch every other record fails with "Batch Request Failed"; keep the cause

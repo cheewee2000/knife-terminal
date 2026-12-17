@@ -27,6 +27,7 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         }
     }
     var idleSince: Date?       // when its last turn ended
+    @Published var remoteNote: String? // a guest tab: what was typed here and its Mac has not shown yet (Collab.note)
     var needsYou = false       // a permission prompt is up (its Notification), until the next hook event
 
     /// The sidebar's word for the tab: "working 4m", "needs you", "done 2h" until looked at (then just "2h"), "limit".
