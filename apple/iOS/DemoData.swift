@@ -32,6 +32,11 @@ enum DemoData {
                     working: false, attention: false,
                     styled: terminalScreen.encoded(), chat: Data(),
                     updatedAt: Date().addingTimeInterval(-2400)),
+        MirroredTab(id: "demo-4", tabId: 4, title: "label maker", emoji: "🏷️",
+                    cwd: "/Users/me/GitHub/label-maker", order: 3, cols: 120, rows: 34,
+                    working: false, attention: false,
+                    styled: terminalScreen.encoded(), chat: Data(),
+                    updatedAt: Date().addingTimeInterval(-3 * 86_400)),
     ]
 
     static let chat: [ChatMessage] = [

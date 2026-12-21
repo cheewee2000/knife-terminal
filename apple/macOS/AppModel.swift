@@ -443,6 +443,7 @@ final class AppModel: ObservableObject {
     private func attention(id: Int, type: String, hook: [String: Any] = [:]) {
         let tab = tabById[id]
         tab?.needsYou = type == "permission_prompt" || type == "elicitation_dialog"
+        if let tab { window(of: tab)?.regroup() }
         if type == "StopFailure" { tab?.limited = hook["error"] as? String == "rate_limit" }
         else if type != "idle_prompt" { tab?.limited = false }   // the idle nag after it is no new turn
         if Self.workingEvents.contains(type) {
@@ -545,12 +546,14 @@ final class AppModel: ObservableObject {
     }
 
     func tabStateChanged(_ tab: TabModel) {
+        window(of: tab)?.regroup()
         sync?.tabStateChanged(tab)
     }
 
     // ─── Session persistence (same shape as the Electron session.json) ───
 
-    struct SavedTab: Codable { var title: String?; var cwd: String?; var cmd: String?; var active: Bool? }
+    struct SavedTab: Codable { var title: String?; var cwd: String?; var cmd: String?; var active: Bool?
+        var lastActive: Double? } // epoch seconds: active or dormant survives a relaunch
     struct SavedWindow: Codable { var bounds: Bounds?; var tabs: [SavedTab]
         struct Bounds: Codable { var x: Double; var y: Double; var width: Double; var height: Double } }
     struct SavedSession: Codable { var windows: [SavedWindow] }
@@ -594,7 +597,7 @@ final class AppModel: ObservableObject {
                 // a session resumes only from the folder it started in — under `claude --worktree` that is the worktree, not the shell's folder
                 let home = resume == nil ? nil : t.sessionCwd.flatMap { FileManager.default.fileExists(atPath: $0) ? $0 : nil }
                 return SavedTab(title: t.title, cwd: missing ? t.opts.cwd : home ?? live, cmd: resume ?? t.opts.restoreCmd,
-                         active: t.id == wc.activeId)
+                         active: t.id == wc.activeId, lastActive: t.lastActivity?.timeIntervalSince1970)
             }
             return SavedWindow(bounds: .init(x: b.origin.x, y: b.origin.y, width: b.width, height: b.height), tabs: tabs)
         }
@@ -634,7 +637,10 @@ final class AppModel: ObservableObject {
                 let tab = wc.addTab(TabOptions(cwd: t.cwd, cmd: t.cmd,
                                                title: t.cmd != nil ? t.title : nil,
                                                shownTitle: isShellName ? nil : t.title,
-                                               restoreCmd: t.cmd), activateIt: false)
+                                               restoreCmd: t.cmd,
+                                               // a file from before 1.4.61 has none: its transcript's time stands in
+                                               lastActivity: t.lastActive.map(Date.init(timeIntervalSince1970:))
+                                                   ?? (t.cmd == nil ? nil : TranscriptReader.lastWritten(in: t.cwd))), activateIt: false)
                 if t.active == true, activeTabId == nil { activeTabId = tab.id }
             }
         }

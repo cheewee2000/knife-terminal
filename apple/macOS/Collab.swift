@@ -144,7 +144,10 @@ final class Collab: NSObject, NSCloudSharingServiceDelegate {
         if answered { typed[m.id] = nil; note(m.id) }
         if tab.title != m.title { tab.title = m.title }
         if tab.emoji != m.emoji { tab.emoji = m.emoji }
+        let was = tab.group
         if tab.working != m.working || tab.attention != m.attention { tab.working = m.working; tab.attention = m.attention }
+        tab.lastActivity = m.activeAt ?? m.updatedAt // its host's, after `working` set it to now
+        if tab.group != was { AppModel.shared.window(of: tab)?.regroup() }
         if m.attention, NSApp.isActive, let wc = AppModel.shared.window(of: tab), wc.window?.isKeyWindow ?? false, wc.activeTab === tab {
             tab.seen() // already on screen
         }

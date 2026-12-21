@@ -94,6 +94,12 @@ enum TranscriptReader {
         (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
     }
 
+    /// When the Claude session in `cwd` was last written to (its newest transcript): a tab saved
+    /// before tabs kept their own time starts from this.
+    static func lastWritten(in cwd: String?) -> Date? {
+        cwd.flatMap { newestClaude($0, []) }.flatMap { mtime($0.path) }
+    }
+
     private static func newestClaude(_ cwd: String, _ claimed: Set<String>) -> Found? {
         let slug = String(cwd.map { $0.isLetter || $0.isNumber ? $0 : "-" })
         let dir = NSHomeDirectory() + "/.claude/projects/" + slug

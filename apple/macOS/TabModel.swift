@@ -10,6 +10,7 @@ struct TabOptions {
     var restoreCmd: String?
     var guest: String?       // a session shared with us (collaborative mode): mirrored tab id, no local process
     var machine: String?     // set on a guest that is one of our own other Macs' sessions: which Mac runs it
+    var lastActivity: Date? = Date() // a tab opened to work in starts active; a restored one gets its saved time
 }
 
 @MainActor
@@ -24,8 +25,14 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
             guard working != oldValue else { return }
             workingSince = working ? Date() : nil
             if !working { activity = nil; idleSince = Date() }
+            lastActivity = Date()
         }
     }
+    /// Last typed into, or its agent started or ended a turn: active for a day after, then dormant.
+    /// A mirrored session: its host's. Not @Published: it moves on every keystroke.
+    lazy var lastActivity: Date? = opts.lastActivity
+    /// Its section of the sidebar.
+    var group: SessionGroup { .of(needsYou: attention || needsYou || askPending, working: working, lastActive: lastActivity) }
     var idleSince: Date?       // when its last turn ended
     @Published var remoteNote: String? // a guest tab: what was typed here and its Mac has not shown yet (Collab.note)
     var needsYou = false       // a permission prompt is up (its Notification), until the next hook event
@@ -135,6 +142,7 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         }
         view.onUserInput = { [weak self] in
             guard let self else { return }
+            self.lastActivity = Date()
             self.limited = false
             if self.askIdle != nil { self.armAsk() } // a key while a question is up restarts its idle clock
             if self.working || self.attention {

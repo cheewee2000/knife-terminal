@@ -178,7 +178,7 @@ final class SyncPublisher {
                 guard ids.contains(tab.id), tab.opts.guest == nil else { continue } // guest tabs are someone else's session
                 let cwd = tab.lastReportedCwd ?? tab.opts.cwd
                 snaps.append(TabSnapshot(tabId: tab.id, title: tab.title, emoji: tab.emoji,
-                                         cwd: cwd, order: order,
+                                         cwd: cwd, order: SessionGroup.pack(order: order, lastActive: tab.lastActivity),
                                          cols: tab.cols, rows: tab.rows,
                                          working: tab.working, attention: tab.attention,
                                          styled: tab.view.styledScreen()))

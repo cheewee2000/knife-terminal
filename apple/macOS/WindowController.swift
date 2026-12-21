@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import KnifeKit
 
 @MainActor
 final class KnifeWindowController: NSWindowController, NSWindowDelegate, ObservableObject {
@@ -11,6 +12,10 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     var defaultTabId: Int?
 
     var activeTab: TabModel? { tabs.first { $0.id == activeId } }
+    /// The sidebar's order: by section, then as dragged. ⌘1–9, ⌘⇧[ ] and the tab ⌘W lands on follow it.
+    var displayTabs: [TabModel] { SessionGroup.sections(tabs, id: \.id) { $0.group }.flatMap(\.items) }
+    /// A tab changed section (started working, needs you, …): the sidebar redraws.
+    func regroup() { objectWillChange.send() }
 
     convenience init(bounds: NSRect?) {
         let minWidth = (NSScreen.main?.visibleFrame.width ?? 800) / 2 // half the screen: a window tiled to one side still fits
@@ -55,6 +60,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
 
     func closeTab(_ id: Int, keepAlive: Bool = false) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
+        let shown = displayTabs, at = shown.firstIndex { $0.id == id } ?? 0
         let tab = tabs.remove(at: idx)
         if !keepAlive {
             tab.terminate()
@@ -69,7 +75,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
             }
             return
         }
-        if activeId == id { activate(tabs[min(idx, tabs.count - 1)].id) }
+        if activeId == id { let rest = shown.filter { $0.id != id }; activate(rest[min(at, rest.count - 1)].id) }
         AppModel.shared.saveSessionSoon()
     }
 
@@ -82,6 +88,7 @@ final class KnifeWindowController: NSWindowController, NSWindowDelegate, Observa
     }
 
     func cycle(_ dir: Int) {
+        let tabs = displayTabs
         guard let cur = activeId, let i = tabs.firstIndex(where: { $0.id == cur }), !tabs.isEmpty else { return }
         activate(tabs[(i + dir + tabs.count) % tabs.count].id)
     }

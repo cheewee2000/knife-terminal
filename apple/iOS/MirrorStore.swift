@@ -229,7 +229,7 @@ final class MirrorStore: ObservableObject {
         for t in delta.tabs { byId[t.id] = t }
         for name in delta.deletedTabRecordNames { byId.removeValue(forKey: name) }
         for owner in delta.endedShares { byId = byId.filter { $0.value.share?.owner != owner } }
-        // dragged into place on this phone first (moveTabs); the rest — new tabs — after, in the Mac's order
+        // dragged into place on this phone first (reorder); the rest — new tabs — after, in the Mac's order
         let rank = Dictionary(uniqueKeysWithValues: (UserDefaults.standard.stringArray(forKey: Self.orderKey) ?? []).enumerated().map { ($1, $0) })
         func key(_ t: MirroredTab) -> (Int, Int, Int) { (rank[t.id] ?? Int.max, t.share != nil ? 1 : 0, t.order) }
         tabs = byId.values.sorted { key($0) < key($1) }
@@ -293,8 +293,12 @@ final class MirrorStore: ObservableObject {
 
     /// The session list, dragged: the order is this phone's own. Tabs come from several Macs,
     /// each numbering its own, so no Mac could hold an order that mixes them.
-    func moveTabs(from: IndexSet, to: Int) {
-        tabs.move(fromOffsets: from, toOffset: to)
+    /// `ids`: one section's sessions in their new order. They take the slots they already held,
+    /// so the other sections' order is untouched.
+    func reorder(_ ids: [String]) {
+        let byId = Dictionary(uniqueKeysWithValues: tabs.map { ($0.id, $0) })
+        let slots = tabs.indices.filter { ids.contains(tabs[$0].id) }
+        for (slot, id) in zip(slots, ids) { if let t = byId[id] { tabs[slot] = t } }
         UserDefaults.standard.set(tabs.map(\.id), forKey: Self.orderKey)
         saveCache()
     }

@@ -19,6 +19,7 @@ struct SessionListView: View {
     private var wide: Bool { hSize == .regular && landscape }
     @Environment(\.horizontalSizeClass) private var hSize
     @State private var request = ""
+    @AppStorage("foldedGroups") private var foldedGroups = SessionGroup.dormant.rawValue
 
     private var q: String { query.trimmingCharacters(in: .whitespaces).lowercased() }
 
@@ -65,16 +66,24 @@ struct SessionListView: View {
                 } header: {
                     Text("ask — routed to a project, run on the executor").font(mono(10)).foregroundStyle(.secondary)
                 }
-                Section {
-                    if store.tabs.isEmpty {
+                if store.tabs.isEmpty {
+                    Section {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("no live sessions").font(mono(13)).foregroundStyle(.secondary)
                             Text("open Knife Terminal on your Mac").font(mono(11)).foregroundStyle(.tertiary)
                         }
                         .padding(.vertical, 4)
                         .listRowSeparator(.hidden)
-                    } else {
-                        ForEach(filteredTabs) { tab in
+                    } header: {
+                        Text("sessions").font(mono(10)).foregroundStyle(.secondary)
+                    }
+                }
+                // the Mac sidebar's sections: needs you, working, active, dormant
+                ForEach(SessionGroup.sections(filteredTabs, id: \.id) { $0.group }, id: \.group) { s in
+                    let folded = q.isEmpty && SessionGroup.folded(foldedGroups).contains(s.group)
+                    Section {
+                        // folded, the open session still shows
+                        ForEach(folded ? s.items.filter { $0.id == selected } : s.items) { tab in
                             NavigationLink(value: tab.id) {
                                 SessionRow(tab: tab, machine: store.machines.count > 1 ? TabIds.machine(of: tab.tabId, among: store.machines) : nil)
                             }
@@ -86,10 +95,20 @@ struct SessionListView: View {
                                 }
                             }
                         }
-                        .onMove(perform: q.isEmpty ? { store.moveTabs(from: $0, to: $1) } : nil) // hold a row, drag it
+                        .onMove(perform: q.isEmpty && !folded ? { from, to in // hold a row, drag it: within its section
+                            var ids = s.items.map(\.id); ids.move(fromOffsets: from, toOffset: to); store.reorder(ids)
+                        } : nil)
+                    } header: {
+                        Button { foldedGroups = SessionGroup.toggled(s.group, in: foldedGroups) } label: {
+                            HStack(spacing: 6) {
+                                Text("\(s.group.rawValue) \(s.items.count)")
+                                Text(folded ? "▸" : "▾")
+                                Spacer(minLength: 0)
+                            }
+                            .font(mono(10)).foregroundStyle(.secondary).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
-                } header: {
-                    Text("sessions").font(mono(10)).foregroundStyle(.secondary)
                 }
                 if !closedProjects.isEmpty {
                     Section {
@@ -259,7 +278,7 @@ struct SessionRow: View {
                     if tab.share != nil { Text("shared with you").font(mono(10)).foregroundStyle(knifeAccent) }
                     if tab.attention { Text("waiting for you").font(mono(10)).foregroundStyle(knifeOrange) }
                     else if tab.working { Text("working").font(mono(10)).foregroundStyle(.secondary) }
-                    Text(relative(tab.updatedAt)).font(mono(10)).foregroundStyle(.tertiary)
+                    Text(relative(tab.activeAt ?? tab.updatedAt)).font(mono(10)).foregroundStyle(.tertiary)
                     if let machine, tab.share == nil { Text(machine).font(mono(10)).foregroundStyle(.tertiary) }
                 }
             }
@@ -274,6 +293,7 @@ struct SessionRow: View {
         if s < 5 { return "now" }
         if s < 60 { return "\(s)s ago" }
         if s < 3600 { return "\(s / 60)m ago" }
-        return "\(s / 3600)h ago"
+        if s < 172_800 { return "\(s / 3600)h ago" }
+        return "\(s / 86_400)d ago"
     }
 }

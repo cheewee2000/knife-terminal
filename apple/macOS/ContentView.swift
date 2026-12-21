@@ -160,6 +160,17 @@ struct SidebarView: View {
     @State private var draggingTabId: Int?
     @FocusState private var searchFocused: Bool
     @AppStorage("boardView") private var boardView = false
+    @AppStorage("foldedGroups") private var foldedGroups = SessionGroup.dormant.rawValue
+    @AppStorage("sideWidth") private var sideWidth: Double = 220
+    @State private var held: [Int: SessionGroup]?  // each tab's section when the pointer came onto the list
+    @State private var clock = Date()              // moves every 10 s: a session a day idle slides to dormant
+
+    private var q: String { query.trimmingCharacters(in: .whitespaces) }
+    /// Open sessions by section (needs you, working, active, dormant), as dragged within each.
+    private var sections: [(group: SessionGroup, items: [TabModel])] {
+        _ = clock
+        return SessionGroup.sections(shownTabs, id: \.id, held: held ?? [:]) { $0.group }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -167,26 +178,27 @@ struct SidebarView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
-                    ForEach(shownTabs) { tab in
-                        TabRow(tab: tab, active: tab.id == controller.activeId,
-                               activate: { controller.activate(tab.id); boardView = false; query = ""; searchFocused = false }, // picking a session leaves the board and the search
-                               close: { controller.closeTab(tab.id) })
-                            .opacity(draggingTabId == tab.id ? 0.4 : 1.0)
-                            .onDrag {
-                                draggingTabId = tab.id
-                                return NSItemProvider(object: String(tab.id) as NSString)
-                            }
-                            .onDrop(of: [.text], delegate: TabReorderDrop(
-                                targetId: tab.id, dragging: $draggingTabId, controller: controller))
-                            .contextMenu {
-                                if let dir = tab.currentCwd ?? tab.opts.cwd { agentMenu(dir) }
-                                if let f = tab.fork { Button("Fork Session to a New Tab") { controller.addTab(f) } }
-                                if tab.opts.guest == nil {
-                                    Button("Invite to Session…") { Collab.shared.invite(tab) }
-                                } else {
-                                    Button(tab.opts.machine.map { "Close on \($0)" } ?? "Leave Session") { controller.closeTab(tab.id) }
+                    VStack(alignment: .leading, spacing: 1) {
+                        ForEach(sections, id: \.group) { s in
+                            let folded = q.isEmpty && SessionGroup.folded(foldedGroups).contains(s.group)
+                            Button(action: { foldedGroups = SessionGroup.toggled(s.group, in: foldedGroups) }) {
+                                HStack(spacing: 6) {
+                                    Text("\(s.group.rawValue) \(s.items.count)").font(mono(9))
+                                    Text(folded ? "▸" : "▾").font(mono(9))
+                                    Spacer(minLength: 0)
                                 }
+                                .foregroundStyle(theme.muted)
+                                .padding(.horizontal, 10).padding(.top, 6).padding(.bottom, 2)
+                                .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            // folded, the session you are in still shows: its row is how you know where you are
+                            ForEach(folded ? s.items.filter { $0.id == controller.activeId } : s.items) { tab in tabRow(tab) }
+                        }
+                    }
+                    // rows hold still under the pointer: a session that starts working as you reach for it stays put
+                    .onHover { inside in
+                        held = inside ? Dictionary(uniqueKeysWithValues: controller.tabs.map { ($0.id, $0.group) }) : nil
                     }
                     Button(action: { controller.addTab() }) {
                         HStack(spacing: 6) {
@@ -220,7 +232,7 @@ struct SidebarView: View {
                         .focused($searchFocused)
                         .padding(.horizontal, 10).padding(.bottom, 4)
                         .onSubmit { // an open session that matches wins over opening the project again
-                            if !query.trimmingCharacters(in: .whitespaces).isEmpty, let tab = shownTabs.first {
+                            if !q.isEmpty, let tab = sections.first?.items.first {
                                 controller.activate(tab.id); boardView = false
                                 query = ""; searchFocused = false
                             } else if let first = filtered.first { open(project: first) }
@@ -275,10 +287,39 @@ struct SidebarView: View {
             guard (n.object as? NSWindow) === controller.window else { return }
             reload()
         }
-        .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in reload() } // manifest syncs every ~10s
+        .onReceive(Timer.publish(every: 10, on: .main, in: .common).autoconnect()) { _ in
+            reload() // manifest syncs every ~10s
+            clock = Date()
+            // a row closed under the pointer sends no hover-out: let go once the pointer is really off the sidebar
+            if held != nil, let f = controller.window?.frame,
+               !NSRect(x: f.minX, y: f.minY, width: max(160, min(480, sideWidth)), height: f.height).contains(NSEvent.mouseLocation) { held = nil }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .knifeFocusSearch)) { _ in
             if controller.window?.isKeyWindow ?? false { searchFocused = true }
         }
+    }
+
+    @ViewBuilder
+    private func tabRow(_ tab: TabModel) -> some View {
+        TabRow(tab: tab, active: tab.id == controller.activeId,
+               activate: { controller.activate(tab.id); boardView = false; query = ""; searchFocused = false }, // picking a session leaves the board and the search
+               close: { controller.closeTab(tab.id) })
+            .opacity(draggingTabId == tab.id ? 0.4 : 1.0)
+            .onDrag {
+                draggingTabId = tab.id
+                return NSItemProvider(object: String(tab.id) as NSString)
+            }
+            .onDrop(of: [.text], delegate: TabReorderDrop(
+                targetId: tab.id, dragging: $draggingTabId, controller: controller))
+            .contextMenu {
+                if let dir = tab.currentCwd ?? tab.opts.cwd { agentMenu(dir) }
+                if let f = tab.fork { Button("Fork Session to a New Tab") { controller.addTab(f) } }
+                if tab.opts.guest == nil {
+                    Button("Invite to Session…") { Collab.shared.invite(tab) }
+                } else {
+                    Button(tab.opts.machine.map { "Close on \($0)" } ?? "Leave Session") { controller.closeTab(tab.id) }
+                }
+            }
     }
 
     /// Right-click a project: its folder in Finder, its repo's web page (from the git remote;

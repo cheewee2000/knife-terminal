@@ -202,7 +202,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func jumpToTab(_ sender: NSMenuItem) {
         guard let wc = front else { return }
         let i = sender.tag - 1
-        if i < wc.tabs.count { wc.activate(wc.tabs[i].id) }
+        let tabs = wc.displayTabs
+        if i < tabs.count { wc.activate(tabs[i].id) }
     }
     @objc private func agentCommand(_ sender: NSMenuItem) {
         guard let tab = front?.activeTab, tab.agent?.codex == false,

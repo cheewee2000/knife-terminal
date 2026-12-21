@@ -62,6 +62,9 @@ public struct MirroredTab: Identifiable, Sendable, Codable {
     public var chat: Data
     public var updatedAt: Date
     public var share: SharedZone?    // set when this tab lives in someone else's zone (collaborative mode)
+    public var activeAt: Date?       // last typed into or worked in, from a host on 1.4.61 or later (SessionGroup.pack)
+    /// Which section of the session list it is under. An older host: the last publish stands in.
+    public var group: SessionGroup { .of(needsYou: attention, working: working, lastActive: activeAt ?? updatedAt) }
 
     public init(id: String, tabId: Int, title: String, emoji: String, cwd: String?,
                 order: Int, cols: Int, rows: Int, working: Bool, attention: Bool,
@@ -707,13 +710,14 @@ public final class CloudSync: @unchecked Sendable {
     }
 
     static func tab(_ record: CKRecord, share: SharedZone?) -> MirroredTab {
-        MirroredTab(
+        let (order, activeAt) = SessionGroup.unpack(record["order"] as? Int ?? 0)
+        var tab = MirroredTab(
             id: share.map { "\($0.owner)/" }.map { $0 + record.recordID.recordName } ?? record.recordID.recordName,
             tabId: record["tabId"] as? Int ?? 0,
             title: record["title"] as? String ?? "shell",
             emoji: record["emoji"] as? String ?? "🔪",
             cwd: record["cwd"] as? String,
-            order: record["order"] as? Int ?? 0,
+            order: order,
             cols: record["cols"] as? Int ?? 80,
             rows: record["rows"] as? Int ?? 24,
             working: (record["working"] as? Int ?? 0) == 1,
@@ -722,6 +726,8 @@ public final class CloudSync: @unchecked Sendable {
             chat: record["chat"] as? Data ?? Data(),
             updatedAt: record["updatedAt"] as? Date ?? .distantPast,
             share: share)
+        tab.activeAt = activeAt
+        return tab
     }
 
     // ─── Guest: tabs shared with us ───
