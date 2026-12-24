@@ -94,10 +94,23 @@ enum TranscriptReader {
         (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
     }
 
-    /// When the Claude session in `cwd` was last written to (its newest transcript): a tab saved
-    /// before tabs kept their own time starts from this.
-    static func lastWritten(in cwd: String?) -> Date? {
-        cwd.flatMap { newestClaude($0, []) }.flatMap { mtime($0.path) }
+    /// When the Claude session a tab reopens last had a message: `--resume <id>` names its
+    /// transcript, `-c` takes the folder's newest. nil for anything else.
+    // ponytail: reads the last 400 KB; a session ending in a bigger line (a pasted image) reads as unknown
+    static func lastMessage(cmd: String, cwd: String?) -> Date? {
+        guard cmd.hasPrefix("claude") else { return nil }
+        let root = NSHomeDirectory() + "/.claude/projects/"
+        var path = cwd.flatMap { newestClaude($0, []) }?.path
+        if let r = cmd.range(of: "--resume [0-9a-f-]{36}", options: .regularExpression) {
+            let name = "/" + cmd[r].dropFirst(9) + ".jsonl" // the tab may have cd'd since: look in every project
+            path = (try? FileManager.default.contentsOfDirectory(atPath: root))?.map { root + $0 + name }
+                .first { FileManager.default.fileExists(atPath: $0) }
+        }
+        guard let path, let fh = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? fh.close() }
+        let size = (try? fh.seekToEnd()) ?? 0
+        try? fh.seek(toOffset: size > 400_000 ? size - 400_000 : 0)
+        return SessionGroup.lastMessage(inTail: String(decoding: (try? fh.readToEnd()) ?? Data(), as: UTF8.self))
     }
 
     private static func newestClaude(_ cwd: String, _ claimed: Set<String>) -> Found? {

@@ -137,7 +137,11 @@ final class TabModel: NSObject, ObservableObject, Identifiable {
         }
         if let cmd = opts.cmd, opts.guest == nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-                self?.view.send(txt: cmd + "\r")
+                guard let self else { return }
+                let was = self.lastActivity
+                self.view.send(txt: cmd + "\r")
+                // reopening is not typing: this lands after the onUserInput the send just queued
+                DispatchQueue.main.async { self.lastActivity = was }
             }
         }
         view.onUserInput = { [weak self] in

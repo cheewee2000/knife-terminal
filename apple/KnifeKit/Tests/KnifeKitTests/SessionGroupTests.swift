@@ -32,4 +32,15 @@ final class SessionGroupTests: XCTestCase {
         XCTAssertEqual(SessionGroup.unpack(12).order, 12); XCTAssertNil(SessionGroup.unpack(12).lastActive) // an older host
         XCTAssertEqual(SessionGroup.unpack(SessionGroup.pack(order: 5000, lastActive: nil)).order, 999)
     }
+
+    func testLastMessageIgnoresWhatReopeningAppends() {
+        let tail = """
+        {"type":"user","timestamp":"2026-12-20T10:00:00.000Z","message":{}}
+        {"type":"assistant","timestamp":"2026-12-20T10:05:30.250Z","message":{}}
+        {"type":"queue-operation","timestamp":"2026-12-24T00:50:00.000Z"}
+        {"type":"bridge-session","sessionId":"x"}
+        """
+        XCTAssertEqual(SessionGroup.lastMessage(inTail: tail), Date(timeIntervalSince1970: 1_797_761_130.25))
+        XCTAssertNil(SessionGroup.lastMessage(inTail: "{\"type\":\"bridge-session\"}"))
+    }
 }

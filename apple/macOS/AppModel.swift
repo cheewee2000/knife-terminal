@@ -638,9 +638,9 @@ final class AppModel: ObservableObject {
                                                title: t.cmd != nil ? t.title : nil,
                                                shownTitle: isShellName ? nil : t.title,
                                                restoreCmd: t.cmd,
-                                               // a file from before 1.4.61 has none: its transcript's time stands in
-                                               lastActivity: t.lastActive.map(Date.init(timeIntervalSince1970:))
-                                                   ?? (t.cmd == nil ? nil : TranscriptReader.lastWritten(in: t.cwd))), activateIt: false)
+                                               // an agent's last message says it best; a shell has only its saved time
+                                               lastActivity: t.cmd.flatMap { TranscriptReader.lastMessage(cmd: $0, cwd: t.cwd) }
+                                                   ?? t.lastActive.map(Date.init(timeIntervalSince1970:))), activateIt: false)
                 if t.active == true, activeTabId == nil { activeTabId = tab.id }
             }
         }
